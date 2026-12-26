@@ -49,16 +49,29 @@ table{width:100%;border-collapse:collapse;font-size:13px}th,td{border-bottom:1px
 </div>
 
 <script>
+function $(id){return document.getElementById(id);}
 const BRANCHES=['الهرم','الحدائق 1','الحدائق 2'];
 const CHANNELS=[['cash','كاش'],['visa','فيزا'],['wallet','محفظة'],['instapay','إنستا باي']];
-const CONFIGURED = window.RETRO_CONFIG && RETRO_CONFIG.url && !RETRO_CONFIG.url.includes('YOUR_');
-let sb=null, me=null, entries=[], tab='home';
+const CONFIGURED = !!(window.RETRO_CONFIG && RETRO_CONFIG.url && !RETRO_CONFIG.url.includes('YOUR_'));
+let sb=null, me=null, entries=[], tab='home', sbLoading=false;
 window.addEventListener('unhandledrejection',e=>alert('حصلت مشكلة: '+((e.reason&&e.reason.message)||e.reason||'غير معروفة')));
 document.addEventListener('keydown',e=>{ if(e.key==='Enter'&&document.getElementById('app').classList.contains('hidden')) login(); });
-if(CONFIGURED) sb=supabase.createClient(RETRO_CONFIG.url, RETRO_CONFIG.anonKey);
+function initSb(){
+  if(sb||!CONFIGURED) return !!sb;
+  if(window.supabase){ sb=supabase.createClient(RETRO_CONFIG.url, RETRO_CONFIG.anonKey); checkSession(); return true; }
+  if(sbLoading) return false;
+  sbLoading=true;
+  $('li_msg').textContent='بيتحمل الاتصال، استنى ثواني وحاول تاني';
+  const s=document.createElement('script');
+  s.src='https://unpkg.com/@supabase/supabase-js@2.120.1/dist/umd/supabase.js';
+  s.onload=()=>{ sbLoading=false; $('li_msg').textContent=''; initSb(); };
+  s.onerror=()=>{ sbLoading=false; $('li_msg').textContent='الاتصال ما اتحملش، اقفل الصفحة وافتحها تاني على نت كويس'; };
+  document.head.appendChild(s);
+  return false;
+}
+if(CONFIGURED) initSb();
 else document.getElementById('configWarn').classList.remove('hidden');
 
-const $=id=>document.getElementById(id);
 const num=v=>parseFloat(v)||0;
 const fmt=v=>num(v).toLocaleString('en-US',{maximumFractionDigits:2});
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -93,6 +106,7 @@ async function dbDelete(id){
 
 // ---------- auth ----------
 async function login(){
+  if(CONFIGURED&&!initSb()){ $('li_msg').textContent='الاتصال لسه بيتحمل، استنى ثواني ودوس دخول تاني'; return; }
   const u=$('li_user').value.trim().toLowerCase(), p=$('li_pass').value;
   $('li_msg').textContent='';
   try{
@@ -127,13 +141,13 @@ async function enterApp(){
   buildNav(); await loadAll(true);
   setInterval(()=>loadAll(false),20000);
 }
-(async()=>{ // لو فيه جلسة محفوظة ادخل على طول
-  if(!sb) return;
+async function checkSession(){ // لو فيه جلسة محفوظة ادخل على طول
+  if(!sb||me) return;
   try{ const {data}=await sb.auth.getSession();
     if(data.session){ const {data:prof}=await sb.from('acc_profiles').select('*').eq('id',data.session.user.id).single();
       if(prof&&prof.active){ me=prof; await enterApp(); } }
   }catch(e){}
-})();
+}
 async function logout(){ if(sb) await sb.auth.signOut(); location.reload(); }
 async function loadAll(manual){
   try{ await dbLoad(); $('syncInfo').textContent='آخر مزامنة '+new Date().toLocaleTimeString('ar-EG');

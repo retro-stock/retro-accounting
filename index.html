@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>سيستم Retro المحاسبي</title>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.1/dist/umd/supabase.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script src="config.js"></script>
 <style>
 :root{--green:#1e7a46;--dark:#14532d;--bg:#f4f7f4;--card:#fff;--red:#b91c1c;--amber:#b45309}
@@ -51,6 +52,8 @@ table{width:100%;border-collapse:collapse;font-size:13px}th,td{border-bottom:1px
 <script>
 function $(id){return document.getElementById(id);}
 const BRANCHES=['الهرم','الحدائق 1','الحدائق 2'];
+const LOCATIONS=[...BRANCHES,'المخزن الرئيسي'];
+let pendingSnapshot=null, xlsxLoading=false;
 const CHANNELS=[['cash','كاش'],['visa','فيزا'],['wallet','محفظة'],['instapay','إنستا باي']];
 const CONFIGURED = !!(window.RETRO_CONFIG && RETRO_CONFIG.url && !RETRO_CONFIG.url.includes('YOUR_'));
 let sb=null, me=null, entries=[], tab='home', sbLoading=false;
@@ -79,6 +82,50 @@ const today=()=>new Date().toISOString().slice(0,10);
 const byKind=k=>entries.filter(e=>e.kind===k);
 const settings=()=> (byKind('settings')[0]?.data)||{opening:{cash:0,visa:0,wallet:0,instapay:0},openingGoods:{},startDate:''};
 const suppliers=()=>byKind('supplier').map(e=>({id:e.id,...e.data}));
+const snapshots=()=>byKind('closing').filter(e=>e.data&&e.data.type==='stock_snapshot').sort((a,b)=>a.data.date.localeCompare(b.data.date));
+function ensureXlsx(cb){
+  if(window.XLSX){cb();return;}
+  if(xlsxLoading){alert('ملف الإكسل لسه بيتحمل، استنى ثواني وحاول تاني');return;}
+  xlsxLoading=true;
+  const sc=document.createElement('script');
+  sc.src='https://unpkg.com/xlsx@0.18.5/dist/xlsx.full.min.js';
+  sc.onload=()=>{xlsxLoading=false;cb();};
+  sc.onerror=()=>{xlsxLoading=false;alert('مكتبة قراءة الإكسل ما اتحملتش، اقفل الصفحة وافتحها تاني على نت كويس');};
+  document.head.appendChild(sc);
+}
+function parseStockRows(rows){
+  const norm=v=>String(v??'').trim().replace(/١/g,'1').replace(/٢/g,'2');
+  const hi=rows.findIndex(r=>r.map(norm).includes('اخر تكلفة')&&r.map(norm).some(x=>x.includes('الحدائق')));
+  if(hi<0) throw new Error('مش لاقي أعمدة رصيد الاستوك وآخر تكلفة في الملف');
+  const hdr=rows[hi].map(norm);
+  const col=names=>hdr.findIndex(h=>names.includes(h));
+  const cols={'الهرم':col(['مخزن الهرم','الهرم']),'الحدائق 1':col(['الحدائق 1']),'الحدائق 2':col(['الحدائق 2']),'المخزن الرئيسي':col(['المخزن الرئيسي'])};
+  const costCol=col(['اخر تكلفة','آخر تكلفة']), nameCol=col(['اضافة صنف','اسم الصنف','الصنف']);
+  if(Object.values(cols).some(i=>i<0)||costCol<0) throw new Error('الملف ناقص عمود فرع أو المخزن الرئيسي أو آخر تكلفة');
+  const excludedCols=hdr.map((h,i)=>({h,i})).filter(x=>['مخزن اونلاين','مخزن أونلاين','Elora','Extrarenal warehouse'].includes(x.h));
+  const branches={}; LOCATIONS.forEach(loc=>branches[loc]={pieces:0,value:0});
+  let excluded={pieces:0,value:0}, rowCount=0, zeroCostPieces=0;
+  rows.slice(hi+1).forEach(r=>{
+    const name=String(nameCol>=0?r[nameCol]:'').toLowerCase();
+    const cost=num(String(r[costCol]??'').replace(/,/g,''));
+    const qtyAt=i=>num(String(r[i]??'').replace(/,/g,''));
+    if(name.includes('elora')||name.includes('service')||name.includes('خدمة')||name.includes('خدمات')){
+      excluded.pieces+=LOCATIONS.reduce((a,loc)=>a+qtyAt(cols[loc]),0);
+      excluded.value+=LOCATIONS.reduce((a,loc)=>a+qtyAt(cols[loc]),0)*cost;
+      excludedCols.forEach(({i})=>{const q=qtyAt(i);excluded.pieces+=q;excluded.value+=q*cost;});
+      return;
+    }
+    const pieces=LOCATIONS.reduce((a,loc)=>a+qtyAt(cols[loc]),0);
+    if(pieces!==0) rowCount++;
+    if(cost===0&&pieces>0) zeroCostPieces+=pieces;
+    LOCATIONS.forEach(loc=>{const q=qtyAt(cols[loc]);branches[loc].pieces+=q;branches[loc].value+=q*cost;});
+    excludedCols.forEach(({i})=>{const q=qtyAt(i);excluded.pieces+=q;excluded.value+=q*cost;});
+  });
+  const totalPieces=LOCATIONS.reduce((a,loc)=>a+branches[loc].pieces,0);
+  const totalValue=LOCATIONS.reduce((a,loc)=>a+branches[loc].value,0);
+  if(totalPieces<=0) throw new Error('رصيد الاستوك في الملف صفر أو مش مقروء');
+  return {branches,totalPieces,totalValue,excluded,rowCount,zeroCostPieces};
+}
 
 // ---------- storage layer (Supabase or local demo) ----------
 async function dbLoad(){
@@ -187,7 +234,7 @@ function branchStats(from,to){
 }
 
 // ---------- UI ----------
-const TABS=[['home','الرئيسية'],['daily','يومية فرع'],['suppliers','الموردين'],['goods','بضاعة واردة'],
+const TABS=[['home','الرئيسية'],['daily','يومية فرع'],['suppliers','الموردين'],['goods','رصيد الاستوك'],
  ['expenses','المصاريف'],['withdrawals','مسحوبات الشركاء'],['reports','التقارير'],['settings','الإعدادات']];
 function buildNav(){
   $('nav').innerHTML=TABS.map(([k,t])=>`<button class="${tab===k?'':'off'}" onclick="tab='${k}';buildNav();render()">${t}</button>`).join('');
@@ -222,18 +269,7 @@ function render(){
       ${rows.map(e=>`<tr><td>${e.data.date}</td><td>${esc(e.data.branch)}</td><td>${fmt(e.data.sales)}</td><td>${fmt(e.data.cash)}</td><td>${fmt(e.data.visa)}</td><td>${fmt(e.data.wallet)}</td><td>${fmt(e.data.instapay)}</td><td>${fmt(e.data.expenses)}</td><td>${delBtn(e.id)}</td></tr>`).join('')}</table></div>`;
   }
   if(tab==='suppliers') renderSuppliers(m);
-  if(tab==='goods'){
-    const rows=byKind('shipment').slice().sort((a,b)=>b.data.date.localeCompare(a.data.date));
-    m.innerHTML=`<div class="card"><h3>بضاعة واردة</h3><div class="row">
-      <div><label>التاريخ</label><input type="date" id="g_date" value="${today()}"></div>
-      <div><label>المورد</label><select id="g_sup">${supplierOpts()}</select></div>
-      <div><label>الفرع المستلم</label><select id="g_branch">${opts(BRANCHES)}</select></div>
-      <div><label>قيمة البضاعة بالتكلفة</label><input type="number" id="g_value"></div>
-      <div><label>ملحوظة</label><input id="g_note"></div></div>
-      <p><button class="btn" onclick="saveGoods()">حفظ</button></p></div>
-      <div class="card"><table><tr><th>التاريخ</th><th>المورد</th><th>الفرع</th><th>القيمة</th><th></th></tr>
-      ${rows.map(e=>`<tr><td>${e.data.date}</td><td>${esc(suppliers().find(s=>s.id===e.data.supplierId)?.name||'')}</td><td>${esc(e.data.branch)}</td><td>${fmt(e.data.value)}</td><td>${delBtn(e.id)}</td></tr>`).join('')}</table></div>`;
-  }
+  if(tab==='goods') renderStock(m);
   if(tab==='expenses'){
     const rows=byKind('expense').slice().sort((a,b)=>b.data.date.localeCompare(a.data.date));
     m.innerHTML=`<div class="card"><h3>مصروف ثابت / عام</h3><div class="row">
@@ -266,6 +302,69 @@ function render(){
   }
   if(tab==='reports') renderReports(m);
   if(tab==='settings') renderSettings(m);
+}
+function snapshotTable(snaps){
+  return `<table><tr><th>تاريخ الرصيد</th>${LOCATIONS.map(l=>`<th>${l}<br><span class="small">قطع / قيمة</span></th>`).join('')}<th>الإجمالي</th><th></th></tr>
+  ${snaps.slice().reverse().map(e=>`<tr><td>${e.data.date}</td>${LOCATIONS.map(l=>`<td>${fmt(e.data.branches?.[l]?.pieces)}<br>${fmt(e.data.branches?.[l]?.value)}</td>`).join('')}
+    <td><b>${fmt(e.data.totalPieces)} قطعة<br>${fmt(e.data.totalValue)} جنيه</b></td><td>${delBtn(e.id)}</td></tr>`).join('')||'<tr><td colspan="7">لسه مفيش رصيد استوك مرفوع</td></tr>'}</table>`;
+}
+function snapshotCompare(){
+  const snaps=snapshots(); if(snaps.length<2) return '<div class="warn">ارفع رصيد تاني بعد أسبوع عشان المتغيرات تبان هنا.</div>';
+  const a=snaps[snaps.length-2].data,b=snaps[snaps.length-1].data;
+  return `<h3>المتغيرات من ${a.date} إلى ${b.date}</h3><table><tr><th>المكان</th><th>فرق القطع</th><th>فرق القيمة بالتكلفة</th></tr>
+  ${LOCATIONS.map(l=>{const dp=num(b.branches?.[l]?.pieces)-num(a.branches?.[l]?.pieces),dv=num(b.branches?.[l]?.value)-num(a.branches?.[l]?.value);
+    return `<tr><td>${l}</td><td class="${dp>=0?'ok':'err'}">${dp>0?'+':''}${fmt(dp)}</td><td class="${dv>=0?'ok':'err'}">${dv>0?'+':''}${fmt(dv)}</td></tr>`;}).join('')}
+  <tr><td><b>الإجمالي</b></td><td><b>${fmt(b.totalPieces-a.totalPieces)}</b></td><td><b>${fmt(b.totalValue-a.totalValue)}</b></td></tr></table>`;
+}
+function renderStock(m){
+  const rows=byKind('shipment').slice().sort((a,b)=>b.data.date.localeCompare(a.data.date));
+  m.innerHTML=`<div class="card"><h3>رفع رصيد الاستوك</h3>
+    <p class="small">ارفع نفس ملف رصيد الاستوك كل أسبوع بعد قفل مبيعات الأحد، ومرة آخر يوم في الشهر. السيستم بيحسب الفروع والمخزن الرئيسي بآخر تكلفة، وبيستبعد أونلاين وElora.</p>
+    <div class="row"><div><label>تاريخ الرصيد</label><input type="date" id="st_date" value="${today()}"></div>
+    <div><label>ملف الإكسل</label><input type="file" id="st_file" accept=".xlsx,.xls" onchange="previewStock()"></div></div>
+    <div id="st_preview">${pendingSnapshot?stockPreviewHtml():''}</div></div>
+    <div class="card"><h3>أرصدة الاستوك المحفوظة</h3>${snapshotTable(snapshots())}${snapshotCompare()}</div>
+    <div class="card"><h3>فاتورة مورد / بضاعة واردة (اختياري توزيعها على فرع)</h3>
+    <p class="small">مش لازم توزع البضاعة الواردة على الفروع. سجل فاتورة المورد بقيمتها الإجمالية عشان المديونية وتكلفة البضاعة المباعة، وسيب الفرع فاضي لو مش متوزعة.</p>
+    <div class="row"><div><label>التاريخ</label><input type="date" id="g_date" value="${today()}"></div>
+      <div><label>المورد</label><select id="g_sup">${supplierOpts()}</select></div>
+      <div><label>الفرع المستلم (اختياري)</label><select id="g_branch"><option value="">مش متوزعة على فرع</option>${opts(BRANCHES)}</select></div>
+      <div><label>قيمة البضاعة بالتكلفة</label><input type="number" id="g_value"></div>
+      <div><label>ملحوظة</label><input id="g_note"></div></div>
+      <p><button class="btn" onclick="saveGoods()">حفظ</button></p>
+      <table><tr><th>التاريخ</th><th>المورد</th><th>الفرع</th><th>القيمة</th><th></th></tr>
+      ${rows.map(e=>`<tr><td>${e.data.date}</td><td>${esc(suppliers().find(s=>s.id===e.data.supplierId)?.name||'')}</td><td>${esc(e.data.branch||'مش متوزعة')}</td><td>${fmt(e.data.value)}</td><td>${delBtn(e.id)}</td></tr>`).join('')}</table></div>`;
+}
+function stockPreviewHtml(){
+  const p=pendingSnapshot; if(!p)return '';
+  return `<div class="warn"><b>معاينة قبل الحفظ — رصيد ${p.date}</b>
+  <table><tr><th>المكان</th><th>قطع</th><th>القيمة بآخر تكلفة</th></tr>
+  ${LOCATIONS.map(l=>`<tr><td>${l}</td><td>${fmt(p.branches[l].pieces)}</td><td>${fmt(p.branches[l].value)}</td></tr>`).join('')}
+  <tr><td><b>الإجمالي</b></td><td><b>${fmt(p.totalPieces)}</b></td><td><b>${fmt(p.totalValue)}</b></td></tr></table>
+  <p class="small">أصناف فيها رصيد: ${fmt(p.rowCount)} · مستبعد أونلاين وElora: ${fmt(p.excluded.pieces)} قطعة بقيمة ${fmt(p.excluded.value)} جنيه${p.zeroCostPieces?` · ⚠️ ${fmt(p.zeroCostPieces)} قطعة آخر تكلفة بتاعها صفر`:''}</p>
+  <button class="btn" onclick="saveSnapshot()">تأكيد وحفظ الرصيد</button>
+  <button class="btn gray" onclick="pendingSnapshot=null;render()">إلغاء</button></div>`;
+}
+function previewStock(){
+  const file=$('st_file').files[0], date=$('st_date').value;
+  if(!date){alert('اختار تاريخ الرصيد الأول');return;}
+  if(!file)return;
+  ensureXlsx(async()=>{
+    try{
+      const wb=XLSX.read(await file.arrayBuffer(),{type:'array'});
+      const ws=wb.Sheets[wb.SheetNames[0]];
+      const rows=XLSX.utils.sheet_to_json(ws,{header:1,raw:true,defval:''});
+      pendingSnapshot={type:'stock_snapshot',date,fileName:file.name,...parseStockRows(rows)};
+      $('st_preview').innerHTML=stockPreviewHtml();
+    }catch(e){ pendingSnapshot=null; $('st_preview').innerHTML=`<div class="warn err">${esc(e.message||'مش قادر أقرأ الملف')}</div>`; }
+  });
+}
+async function saveSnapshot(){
+  if(!pendingSnapshot)return;
+  const existing=snapshots().find(e=>e.data.date===pendingSnapshot.date);
+  if(existing&&!confirm('فيه رصيد محفوظ أصلًا بتاريخ '+pendingSnapshot.date+'. أستبدله بالرصيد الجديد؟'))return;
+  if(existing) await dbUpdate(existing.id,pendingSnapshot); else await dbAdd('closing',pendingSnapshot);
+  pendingSnapshot=null; alert('اتحفظ رصيد الاستوك'); render();
 }
 function dailyCheck(){
   const sum=CHANNELS.reduce((a,[k])=>a+num($('d_'+k).value),0), sales=num($('d_sales').value);
@@ -360,23 +459,47 @@ function renderReports(m){
   const liq=liquidity(), debt=suppliers().reduce((a,s)=>a+supplierBalance(s.id),0);
   const pays=byKind('payment').filter(e=>inRange(e.data.date,from,to)).sort((a,b)=>a.data.date.localeCompare(b.data.date));
   const change=prevSales?((totalSales-prevSales)/prevSales*100):null;
-  // monthly profitability for month of repTo
-  const month=to.slice(0,7);
-  const closing=byKind('closing').find(e=>e.data.month===month);
-  const prevClosing=[...byKind('closing')].filter(e=>e.data.month<month).sort((a,b)=>b.data.month.localeCompare(a.data.month))[0];
-  const s=settings();
-  const profitRows=BRANCHES.map(br=>{
-    const st=branchStats(month+'-01',month+'-31').find(x=>x.br===br);
-    const openingInv=prevClosing?num(prevClosing.data[br]):num((s.openingGoods||{})[br]);
-    const received=byKind('shipment').filter(e=>e.data.branch===br&&e.data.date.startsWith(month)).reduce((a,e)=>a+num(e.data.value),0)
-      -byKind('supplier_return').filter(e=>e.data.branch===br&&e.data.date.startsWith(month)).reduce((a,e)=>a+num(e.data.value),0);
-    const closeInv=closing?num(closing.data[br]):null;
-    const cogs=closeInv===null?null:openingInv+received-closeInv;
-    const net=cogs===null?null:st.sales-cogs-st.dailyExp-st.fixed;
-    return {br,sales:st.sales,openingInv,received,closeInv,cogs,dailyExp:st.dailyExp,fixed:st.fixed,net};
-  });
-  const branchNetSum=profitRows.reduce((a,r)=>a+(r.net||0),0);
-  const companyNet=profitRows.every(r=>r.net!==null)?branchNetSum-general-convDed:null;
+  // stock-snapshot profitability: latest snapshot up to repTo vs the one before it
+  const snaps=snapshots().filter(e=>e.data.date<=to);
+  const closeSnap=snaps[snaps.length-1], openSnap=snaps[snaps.length-2];
+  let stockReport='';
+  if(!closeSnap||!openSnap){
+    stockReport=`<div class="warn">ارفع رصيد استوك أسبوعي مرتين على الأقل من تبويب «رصيد الاستوك» عشان تكلفة البضاعة المباعة والربحية يتحسبوا من غير إدخال بضاعة واردة لكل فرع.</div>`;
+  }else{
+    const pFrom=new Date(new Date(openSnap.data.date).getTime()+864e5).toISOString().slice(0,10), pTo=closeSnap.data.date;
+    const pStats=branchStats(pFrom,pTo), pSales=pStats.reduce((a,x)=>a+x.sales,0);
+    const purchases=byKind('shipment').filter(e=>inRange(e.data.date,pFrom,pTo)).reduce((a,e)=>a+num(e.data.value),0)
+      -byKind('supplier_return').filter(e=>inRange(e.data.date,pFrom,pTo)).reduce((a,e)=>a+num(e.data.value),0);
+    const cogs=num(openSnap.data.totalValue)+purchases-num(closeSnap.data.totalValue);
+    const gross=pSales-cogs, margin=pSales?gross/pSales*100:0;
+    const pGeneral=byKind('expense').filter(e=>e.data.type==='general'&&inRange(e.data.date,pFrom,pTo)).reduce((a,e)=>a+num(e.data.amount),0);
+    const pConv=byKind('conversion').filter(e=>inRange(e.data.date,pFrom,pTo)).reduce((a,e)=>a+num(e.data.deduction),0);
+    const rows=pStats.map(st=>{
+      const allocCogs=pSales?cogs*st.sales/pSales:0;
+      return {...st,allocCogs,net:st.sales-allocCogs-st.dailyExp-st.fixed};
+    });
+    const companyNet=rows.reduce((a,r)=>a+r.net,0)-pGeneral-pConv;
+    stockReport=`<p>من رصيد <b>${openSnap.data.date}</b> إلى رصيد <b>${closeSnap.data.date}</b></p>
+    <div class="grid">
+      <div class="stat">رصيد أول المدة<b>${fmt(openSnap.data.totalValue)}</b></div>
+      <div class="stat">مشتريات موردين مسجلة<b>${fmt(purchases)}</b></div>
+      <div class="stat">رصيد آخر المدة<b>${fmt(closeSnap.data.totalValue)}</b></div>
+      <div class="stat">تكلفة البضاعة المباعة<b>${fmt(cogs)}</b></div>
+      <div class="stat">مبيعات الفترة<b>${fmt(pSales)}</b></div>
+      <div class="stat">مجمل الربح / الهامش<b>${fmt(gross)} · ${margin.toFixed(1)}%</b></div>
+      <div class="stat">صافي الشركة<b>${fmt(companyNet)}</b></div>
+    </div>
+    ${purchases===0?'<div class="warn">⚠️ مفيش فواتير موردين مسجلة في الفترة دي، فتكلفة البضاعة المباعة هتبقى ناقصة لو دخلت بضاعة جديدة.</div>':''}
+    ${cogs<0?'<div class="warn">⚠️ تكلفة البضاعة المباعة بالسالب — راجع أرصدة الاستوك وفواتير الموردين.</div>':''}
+    <h4>ربحية كل فرع (تقريبية)</h4>
+    <p class="small">تكلفة البضاعة المباعة متوزعة على الفروع بنسبة مبيعات كل فرع، لأن التحويلات بين الفروع مش متسجلة. صافي الشركة هو الرقم الدقيق.</p>
+    <table><tr><th>الفرع</th><th>مبيعات</th><th>تكلفة مباعة موزعة</th><th>مصاريف يومية</th><th>مصاريف ثابتة</th><th>صافي الفرع التقريبي</th></tr>
+    ${rows.map(r=>`<tr><td>${r.br}</td><td>${fmt(r.sales)}</td><td>${fmt(r.allocCogs)}</td><td>${fmt(r.dailyExp)}</td><td>${fmt(r.fixed)}</td><td><b>${fmt(r.net)}</b></td></tr>`).join('')}</table>
+    <h4>متغيرات رصيد الاستوك</h4>
+    <table><tr><th>المكان</th><th>فرق القطع</th><th>فرق القيمة</th></tr>
+    ${LOCATIONS.map(l=>{const dp=num(closeSnap.data.branches?.[l]?.pieces)-num(openSnap.data.branches?.[l]?.pieces),dv=num(closeSnap.data.branches?.[l]?.value)-num(openSnap.data.branches?.[l]?.value);
+      return `<tr><td>${l}</td><td>${dp>0?'+':''}${fmt(dp)}</td><td>${dv>0?'+':''}${fmt(dv)}</td></tr>`;}).join('')}</table>`;
+  }
   m.innerHTML=`<div class="card"><h3>فترة التقرير</h3><div class="row">
     <div><label>من</label><input type="date" id="rep_from" value="${from}"></div>
     <div><label>إلى</label><input type="date" id="rep_to" value="${to}"></div>
@@ -394,14 +517,7 @@ function renderReports(m){
         ${missing>0?`<div class="warn">⚠️ ${st.br}: ناقص ${missing} يومية في الفترة دي</div>`:''}`;
     }).join('')}
     <p class="small">مصاريف عامة في الفترة: ${fmt(general)} · خصومات تحويل: ${fmt(convDed)}</p></div>
-  <div class="card"><h3>ربحية شهر ${month} لكل فرع</h3>
-    ${closing?'':'<div class="warn">لسه ما اتسجلش جرد آخر الشهر ده، فصافي الربح مش هيتحسب. سجله من الإعدادات.</div>'}
-    <table><tr><th>الفرع</th><th>مبيعات</th><th>بضاعة أول المدة</th><th>وارد</th><th>جرد آخر الشهر</th><th>تكلفة البضاعة المباعة</th><th>يومية</th><th>ثابتة</th><th>صافي الفرع</th></tr>
-    ${profitRows.map(r=>`<tr><td>${r.br}</td><td>${fmt(r.sales)}</td><td>${fmt(r.openingInv)}</td><td>${fmt(r.received)}</td>
-      <td>${r.closeInv===null?'—':fmt(r.closeInv)}</td><td>${r.cogs===null?'—':fmt(r.cogs)}</td><td>${fmt(r.dailyExp)}</td><td>${fmt(r.fixed)}</td>
-      <td><b>${r.net===null?'—':fmt(r.net)}</b></td></tr>`).join('')}</table>
-    ${companyNet!==null?`<p>صافي الشركة بعد المصاريف العامة وخصومات التحويل: <b>${fmt(companyNet)}</b> جنيه</p>`:''}
-    ${profitRows.some(r=>r.cogs!==null&&r.cogs<0)?'<div class="warn">⚠️ تكلفة بضاعة مباعة بالسالب في فرع — راجع الجرد والوارد</div>':''}</div>
+  <div class="card"><h3>الربحية من رصيد الاستوك</h3>${stockReport}</div>
   <div class="card"><h3>السدادات اللي تمت فعلًا في الفترة</h3>
     <table><tr><th>تاريخ السداد</th><th>المورد</th><th>المبلغ</th><th>من</th></tr>
     ${pays.map(e=>`<tr><td>${e.data.date}</td><td>${esc(suppliers().find(s=>s.id===e.data.supplierId)?.name||'')}</td><td>${fmt(e.data.amount)}</td><td>${CHANNELS.find(c=>c[0]===e.data.channel)?.[1]||''}</td></tr>`).join('')||'<tr><td colspan="4">مفيش سدادات في الفترة دي</td></tr>'}</table>
@@ -422,12 +538,12 @@ function renderSettings(m){
     <div><label>تاريخ بداية التسجيل</label><input type="date" id="op_start" value="${s.startDate||''}"></div></div>
     <p><button class="btn" onclick="saveSettings()">حفظ الأرصدة الافتتاحية</button></p>
     <p class="small">مديونية كل مورد الافتتاحية بتتكتب عند إضافة المورد وتتعدل بعد كده من تبويب الموردين.</p></div>
-  <div class="card"><h3>جرد آخر الشهر بالتكلفة</h3><div class="row">
+  <div class="card"><h3>جرد آخر الشهر اليدوي بالتكلفة (اختياري)</h3><div class="row">
     <div><label>الشهر</label><input type="month" id="cl_month" value="${today().slice(0,7)}"></div>
     ${BRANCHES.map(br=>`<div><label>${br}</label><input type="number" id="cl_${br}"></div>`).join('')}</div>
     <p><button class="btn" onclick="saveClosing()">حفظ الجرد</button></p>
     <table><tr><th>الشهر</th>${BRANCHES.map(b=>`<th>${b}</th>`).join('')}<th></th></tr>
-    ${byKind('closing').sort((a,b)=>b.data.month.localeCompare(a.data.month)).map(e=>`<tr><td>${e.data.month}</td>${BRANCHES.map(b=>`<td>${fmt(e.data[b])}</td>`).join('')}<td>${delBtn(e.id)}</td></tr>`).join('')}</table></div>
+    ${byKind('closing').filter(e=>e.data.month).sort((a,b)=>b.data.month.localeCompare(a.data.month)).map(e=>`<tr><td>${e.data.month}</td>${BRANCHES.map(b=>`<td>${fmt(e.data[b])}</td>`).join('')}<td>${delBtn(e.id)}</td></tr>`).join('')}</table></div>
   <div class="card"><h3>تغيير الباسورد بتاعي</h3><div class="row">
     <div><label>الباسورد الجديد</label><input type="password" id="np"></div>
     <div><button class="btn" onclick="changeMyPassword()">تغيير</button></div></div><p id="np_msg"></p></div>
@@ -450,7 +566,7 @@ async function saveSettings(){
 async function saveClosing(){
   const month=$('cl_month').value, data={month};
   BRANCHES.forEach(br=>data[br]=num($('cl_'+br).value));
-  const existing=byKind('closing').find(e=>e.data.month===month);
+  const existing=byKind('closing').find(e=>e.data.month===month&&e.data.type!=='stock_snapshot');
   if(existing) await dbUpdate(existing.id,data); else await dbAdd('closing',data);
   alert('اتحفظ جرد شهر '+month); render();
 }

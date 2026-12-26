@@ -317,23 +317,12 @@ function snapshotCompare(){
   <tr><td><b>الإجمالي</b></td><td><b>${fmt(b.totalPieces-a.totalPieces)}</b></td><td><b>${fmt(b.totalValue-a.totalValue)}</b></td></tr></table>`;
 }
 function renderStock(m){
-  const rows=byKind('shipment').slice().sort((a,b)=>b.data.date.localeCompare(a.data.date));
   m.innerHTML=`<div class="card"><h3>التحديث الأسبوعي للمخازن</h3>
     <p class="small">ارفع نفس ملف رصيد الاستوك كل أسبوع بعد قفل مبيعات الأحد، ومرة آخر يوم في الشهر. السيستم بيحسب الفروع والمخزن الرئيسي بآخر تكلفة، وبيستبعد أونلاين وElora.</p>
     <div class="row"><div><label>تاريخ الرصيد</label><input type="date" id="st_date" value="${today()}"></div>
     <div><label>ملف الإكسل</label><input type="file" id="st_file" accept=".xlsx,.xls" onchange="previewStock()"></div></div>
     <div id="st_preview">${pendingSnapshot?stockPreviewHtml():''}</div></div>
-    <div class="card"><h3>أرصدة الاستوك المحفوظة</h3>${snapshotTable(snapshots())}${snapshotCompare()}</div>
-    <div class="card"><h3>فاتورة مورد / بضاعة واردة (اختياري توزيعها على فرع)</h3>
-    <p class="small">مش لازم توزع البضاعة الواردة على الفروع. سجل فاتورة المورد بقيمتها الإجمالية عشان المديونية وتكلفة البضاعة المباعة، وسيب الفرع فاضي لو مش متوزعة.</p>
-    <div class="row"><div><label>التاريخ</label><input type="date" id="g_date" value="${today()}"></div>
-      <div><label>المورد</label><select id="g_sup">${supplierOpts()}</select></div>
-      <div><label>الفرع المستلم (اختياري)</label><select id="g_branch"><option value="">مش متوزعة على فرع</option>${opts(BRANCHES)}</select></div>
-      <div><label>قيمة البضاعة بالتكلفة</label><input type="number" id="g_value"></div>
-      <div><label>ملحوظة</label><input id="g_note"></div></div>
-      <p><button class="btn" onclick="saveGoods()">حفظ</button></p>
-      <table><tr><th>التاريخ</th><th>المورد</th><th>الفرع</th><th>القيمة</th><th></th></tr>
-      ${rows.map(e=>`<tr><td>${e.data.date}</td><td>${esc(suppliers().find(s=>s.id===e.data.supplierId)?.name||'')}</td><td>${esc(e.data.branch||'مش متوزعة')}</td><td>${fmt(e.data.value)}</td><td>${delBtn(e.id)}</td></tr>`).join('')}</table></div>`;
+    <div class="card"><h3>أرصدة الاستوك المحفوظة</h3>${snapshotTable(snapshots())}${snapshotCompare()}</div>`;
 }
 function stockPreviewHtml(){
   const p=pendingSnapshot; if(!p)return '';
@@ -383,7 +372,7 @@ async function saveDaily(){
   CHANNELS.forEach(([k])=>data[k]=num($('d_'+k).value));
   await dbAdd('daily',data); render();
 }
-async function saveGoods(){ if(!$('g_sup').value){alert('ضيف مورد الأول من تبويب الموردين');return;}
+async function saveGoods(){ if(!$('g_sup').value){alert('ضيف مورد الأول من فوق في نفس الصفحة');return;}
   if(num($('g_value').value)<=0){alert('اكتب قيمة البضاعة');return;}
   await dbAdd('shipment',{date:$('g_date').value,supplierId:$('g_sup').value,branch:$('g_branch').value,value:num($('g_value').value),note:$('g_note').value}); render(); }
 async function saveExpense(){ if(num($('x_amount').value)<=0){alert('اكتب مبلغ المصروف');return;}
@@ -396,10 +385,21 @@ async function saveWithdrawal(){ if(!$('w_name').value.trim()){alert('اكتب �
 
 function renderSuppliers(m){
   const sups=suppliers();
+  const rows=byKind('shipment').slice().sort((a,b)=>b.data.date.localeCompare(a.data.date));
   m.innerHTML=`<div class="card"><h3>مورد جديد</h3><div class="row">
     <div><label>اسم المورد</label><input id="s_name"></div>
     <div><label>المديونية الافتتاحية</label><input type="number" id="s_open" value="0"></div></div>
     <p><button class="btn" onclick="addSupplier()">إضافة مورد</button></p></div>
+    <div class="card"><h3>البضاعة الواردة</h3>
+    <p class="small">مش لازم توزع البضاعة الواردة على الفروع. سجل فاتورة المورد بقيمتها الإجمالية عشان المديونية وتكلفة البضاعة المباعة، وسيب الفرع فاضي لو مش متوزعة.</p>
+    <div class="row"><div><label>التاريخ</label><input type="date" id="g_date" value="${today()}"></div>
+      <div><label>المورد</label><select id="g_sup">${supplierOpts()}</select></div>
+      <div><label>الفرع المستلم (اختياري)</label><select id="g_branch"><option value="">مش متوزعة على فرع</option>${opts(BRANCHES)}</select></div>
+      <div><label>قيمة البضاعة بالتكلفة</label><input type="number" id="g_value"></div>
+      <div><label>ملحوظة</label><input id="g_note"></div></div>
+      <p><button class="btn" onclick="saveGoods()">حفظ البضاعة الواردة</button></p>
+      <table><tr><th>التاريخ</th><th>المورد</th><th>الفرع</th><th>القيمة</th><th></th></tr>
+      ${rows.map(e=>`<tr><td>${e.data.date}</td><td>${esc(suppliers().find(s=>s.id===e.data.supplierId)?.name||'')}</td><td>${esc(e.data.branch||'مش متوزعة')}</td><td>${fmt(e.data.value)}</td><td>${delBtn(e.id)}</td></tr>`).join('')}</table></div>
     <div class="card"><h3>سداد لمورد (بتاريخ السداد الفعلي)</h3><div class="row">
     <div><label>تاريخ السداد</label><input type="date" id="p_date" value="${today()}"></div>
     <div><label>المورد</label><select id="p_sup">${supplierOpts()}</select></div>

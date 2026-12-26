@@ -24,6 +24,12 @@ create index if not exists acc_entries_kind_idx on public.acc_entries(kind);
 alter table public.acc_profiles enable row level security;
 alter table public.acc_entries enable row level security;
 
+-- Required: new Supabase projects do not auto-grant Data API access to
+-- SQL-created tables. Without these, profile reads fail with 42501
+-- (permission denied) even though RLS policies exist.
+grant select, insert, update on public.acc_profiles to authenticated;
+grant select, insert, update, delete on public.acc_entries to authenticated;
+
 create or replace function public.acc_is_active() returns boolean
 language sql stable security definer set search_path = public as $$
   select exists (select 1 from public.acc_profiles where id = auth.uid() and active);
@@ -33,6 +39,8 @@ create or replace function public.acc_is_admin() returns boolean
 language sql stable security definer set search_path = public as $$
   select exists (select 1 from public.acc_profiles where id = auth.uid() and active and role='admin');
 $$;
+grant execute on function public.acc_is_active() to authenticated;
+grant execute on function public.acc_is_admin() to authenticated;
 
 drop policy if exists "acc profiles read" on public.acc_profiles;
 create policy "acc profiles read" on public.acc_profiles for select to authenticated

@@ -99,8 +99,9 @@ async function login(){
     if(sb){
       const {data,error}=await sb.auth.signInWithPassword({email:u+'@retro.local',password:p});
       if(error) throw error;
-      const {data:prof,error:pe}=await sb.from('acc_profiles').select('*').eq('id',data.user.id).single();
-      if(pe||!prof) throw new Error('الحساب مش مربوط ببروفايل، كلم الأدمن');
+      const {data:prof,error:pe}=await sb.from('acc_profiles').select('*').eq('id',data.user.id).maybeSingle();
+      if(pe){ await sb.auth.signOut(); throw new Error('مشكلة في قراءة البروفايل: '+(pe.message||pe.code||'')); }
+      if(!prof){ await sb.auth.signOut(); throw new Error('الحساب مش مربوط ببروفايل، كلم الأدمن'); }
       if(!prof.active) throw new Error('الحساب ده موقوف');
       me=prof;
     } else {

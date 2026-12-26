@@ -1,0 +1,508 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>سيستم Retro المحاسبي</title>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.1/dist/umd/supabase.js"></script>
+<script src="config.js"></script>
+<style>
+:root{--green:#1e7a46;--dark:#14532d;--bg:#f4f7f4;--card:#fff;--red:#b91c1c;--amber:#b45309}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,Tahoma,Arial;background:var(--bg);color:#1f2937}
+header{background:var(--dark);color:#fff;padding:12px 16px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px}
+header h1{font-size:19px;margin:0}.small{font-size:12px;opacity:.9}
+nav{display:flex;gap:6px;flex-wrap:wrap;padding:10px 14px;background:#e7f0e9;position:sticky;top:0;z-index:5}
+nav button,.btn{background:var(--green);color:#fff;border:0;border-radius:8px;padding:9px 14px;cursor:pointer;font-size:14px}
+nav button.off{background:#fff;color:var(--dark);border:1px solid #cbd5e1}
+.btn.gray{background:#e5e7eb;color:#111}.btn.red{background:var(--red)}.btn.amber{background:var(--amber)}
+main{max-width:1100px;margin:auto;padding:14px}
+.card{background:var(--card);border-radius:12px;padding:16px;margin-bottom:14px;box-shadow:0 1px 4px rgba(0,0,0,.08)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}
+.stat{background:#eef7f0;border-radius:10px;padding:12px}.stat b{font-size:19px;display:block}
+label{display:block;font-size:13px;margin:8px 0 3px}input,select,textarea{width:100%;padding:9px;border:1px solid #cbd5e1;border-radius:8px;font-size:15px}
+table{width:100%;border-collapse:collapse;font-size:13px}th,td{border-bottom:1px solid #e5e7eb;padding:7px;text-align:right}
+.warn{background:#fef3c7;border:1px solid #f59e0b;border-radius:10px;padding:10px;margin:8px 0}
+.err{color:var(--red);font-weight:bold}.ok{color:var(--green);font-weight:bold}
+.hidden{display:none}.row{display:flex;gap:8px;flex-wrap:wrap;align-items:end}.row>div{flex:1;min-width:130px}
+#login{max-width:380px;margin:60px auto}
+</style>
+</head>
+<body>
+<div id="login" class="card">
+  <h2>سيستم Retro المحاسبي</h2>
+  <div id="configWarn" class="warn hidden">لسه ما اتحطتش بيانات Supabase في ملف config.js — التطبيق شغال تجريبي على الجهاز ده بس من غير مزامنة.</div>
+  <label>اسم المستخدم</label><input id="li_user" autocomplete="username" placeholder="haitham">
+  <label>الباسورد</label><input id="li_pass" type="password" autocomplete="current-password">
+  <p><button class="btn" style="width:100%" onclick="login()">دخول</button></p>
+  <p id="li_msg" class="err"></p>
+</div>
+
+<div id="app" class="hidden">
+<header>
+  <h1>سيستم Retro المحاسبي</h1>
+  <div class="small"><span id="who"></span> · <span id="syncInfo"></span>
+  <button class="btn gray" onclick="loadAll(true)">تحديث</button>
+  <button class="btn gray" onclick="logout()">خروج</button></div>
+</header>
+<nav id="nav"></nav>
+<main id="main"></main>
+</div>
+
+<script>
+const BRANCHES=['الهرم','الحدائق 1','الحدائق 2'];
+const CHANNELS=[['cash','كاش'],['visa','فيزا'],['wallet','محفظة'],['instapay','إنستا باي']];
+const CONFIGURED = window.RETRO_CONFIG && RETRO_CONFIG.url && !RETRO_CONFIG.url.includes('YOUR_');
+let sb=null, me=null, entries=[], tab='home';
+window.addEventListener('unhandledrejection',e=>alert('حصلت مشكلة: '+((e.reason&&e.reason.message)||e.reason||'غير معروفة')));
+document.addEventListener('keydown',e=>{ if(e.key==='Enter'&&document.getElementById('app').classList.contains('hidden')) login(); });
+if(CONFIGURED) sb=supabase.createClient(RETRO_CONFIG.url, RETRO_CONFIG.anonKey);
+else document.getElementById('configWarn').classList.remove('hidden');
+
+const $=id=>document.getElementById(id);
+const num=v=>parseFloat(v)||0;
+const fmt=v=>num(v).toLocaleString('en-US',{maximumFractionDigits:2});
+const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const today=()=>new Date().toISOString().slice(0,10);
+const byKind=k=>entries.filter(e=>e.kind===k);
+const settings=()=> (byKind('settings')[0]?.data)||{opening:{cash:0,visa:0,wallet:0,instapay:0},openingGoods:{},startDate:''};
+const suppliers=()=>byKind('supplier').map(e=>({id:e.id,...e.data}));
+
+// ---------- storage layer (Supabase or local demo) ----------
+async function dbLoad(){
+  if(sb){ const {data,error}=await sb.from('acc_entries').select('*').order('created_at');
+    if(error) throw error; entries=data||[]; }
+  else entries=JSON.parse(localStorage.getItem('retro_acc_entries')||'[]');
+}
+async function dbAdd(kind,data){
+  if(sb){ const {data:row,error}=await sb.from('acc_entries').insert({kind,data,created_by:me.id}).select().single();
+    if(error) throw error; entries.push(row); }
+  else { entries.push({id:crypto.randomUUID(),kind,data,created_at:new Date().toISOString()});
+    localStorage.setItem('retro_acc_entries',JSON.stringify(entries)); }
+}
+async function dbUpdate(id,data){
+  if(sb){ const {error}=await sb.from('acc_entries').update({data,updated_at:new Date().toISOString()}).eq('id',id);
+    if(error) throw error; }
+  const e=entries.find(x=>x.id===id); if(e)e.data=data;
+  if(!sb)localStorage.setItem('retro_acc_entries',JSON.stringify(entries));
+}
+async function dbDelete(id){
+  if(sb){ const {error}=await sb.from('acc_entries').delete().eq('id',id); if(error)throw error; }
+  entries=entries.filter(x=>x.id!==id);
+  if(!sb)localStorage.setItem('retro_acc_entries',JSON.stringify(entries));
+}
+
+// ---------- auth ----------
+async function login(){
+  const u=$('li_user').value.trim().toLowerCase(), p=$('li_pass').value;
+  $('li_msg').textContent='';
+  try{
+    if(sb){
+      const {data,error}=await sb.auth.signInWithPassword({email:u+'@retro.local',password:p});
+      if(error) throw error;
+      const {data:prof,error:pe}=await sb.from('acc_profiles').select('*').eq('id',data.user.id).single();
+      if(pe||!prof) throw new Error('الحساب مش مربوط ببروفايل، كلم الأدمن');
+      if(!prof.active) throw new Error('الحساب ده موقوف');
+      me=prof;
+    } else {
+      const users=JSON.parse(localStorage.getItem('retro_acc_users')||'null');
+      if(!users){ // first local run: seed haitham/ehab with chosen password for haitham
+        if(u!=='haitham') throw new Error('أول دخول تجريبي بيبقى بـ haitham');
+        localStorage.setItem('retro_acc_users',JSON.stringify([
+          {id:'u1',username:'haitham',display_name:'هيثم',role:'admin',active:true,password:p},
+          {id:'u2',username:'ehab',display_name:'إيهاب',role:'staff',active:true,password:'ehab123'}]));
+        me={id:'u1',username:'haitham',display_name:'هيثم',role:'admin',active:true};
+      } else {
+        const f=users.find(x=>x.username===u&&x.password===p&&x.active);
+        if(!f) throw new Error('اسم المستخدم أو الباسورد غلط');
+        me=f;
+      }
+    }
+    await enterApp();
+  }catch(e){ $('li_msg').textContent=e.message||'حصلت مشكلة في الدخول'; }
+}
+async function enterApp(){
+  $('login').classList.add('hidden'); $('app').classList.remove('hidden');
+  $('who').textContent=(me.display_name||me.username)+(me.role==='admin'?' (أدمن)':'');
+  buildNav(); await loadAll(true);
+  setInterval(()=>loadAll(false),20000);
+}
+(async()=>{ // لو فيه جلسة محفوظة ادخل على طول
+  if(!sb) return;
+  try{ const {data}=await sb.auth.getSession();
+    if(data.session){ const {data:prof}=await sb.from('acc_profiles').select('*').eq('id',data.session.user.id).single();
+      if(prof&&prof.active){ me=prof; await enterApp(); } }
+  }catch(e){}
+})();
+async function logout(){ if(sb) await sb.auth.signOut(); location.reload(); }
+async function loadAll(manual){
+  try{ await dbLoad(); $('syncInfo').textContent='آخر مزامنة '+new Date().toLocaleTimeString('ar-EG');
+    render(); }catch(e){ if(manual) alert('مشكلة مزامنة: '+e.message); }
+}
+// ---------- calculations ----------
+function liquidity(){
+  const s=settings(), liq={...s.opening};
+  CHANNELS.forEach(([k])=>liq[k]=num(liq[k]));
+  byKind('daily').forEach(e=>CHANNELS.forEach(([k])=>liq[k]+=num(e.data[k])));
+  byKind('daily').forEach(e=>liq.cash-=num(e.data.expenses));
+  byKind('expense').forEach(e=>liq[e.data.channel||'cash']-=num(e.data.amount));
+  byKind('payment').forEach(e=>liq[e.data.channel||'cash']-=num(e.data.amount));
+  byKind('withdrawal').forEach(e=>liq[e.data.channel||'cash']-=num(e.data.amount));
+  byKind('conversion').forEach(e=>{ liq[e.data.from]-=num(e.data.amount); liq.cash+=num(e.data.amount)-num(e.data.deduction); });
+  liq.total=CHANNELS.reduce((a,[k])=>a+liq[k],0);
+  return liq;
+}
+function supplierBalance(id){
+  const sup=suppliers().find(s=>s.id===id); if(!sup)return 0;
+  let b=num(sup.openingDebt);
+  byKind('shipment').filter(e=>e.data.supplierId===id).forEach(e=>b+=num(e.data.value));
+  byKind('supplier_return').filter(e=>e.data.supplierId===id).forEach(e=>b-=num(e.data.value));
+  byKind('payment').filter(e=>e.data.supplierId===id).forEach(e=>b-=num(e.data.amount));
+  return b;
+}
+function inRange(d,from,to){ return (!from||d>=from)&&(!to||d<=to); }
+function branchStats(from,to){
+  return BRANCHES.map(br=>{
+    const dailies=byKind('daily').filter(e=>e.data.branch===br&&inRange(e.data.date,from,to));
+    const sales=dailies.reduce((a,e)=>a+num(e.data.sales),0);
+    const dailyExp=dailies.reduce((a,e)=>a+num(e.data.expenses),0);
+    const fixed=byKind('expense').filter(e=>e.data.type==='fixed'&&e.data.branch===br&&inRange(e.data.date,from,to))
+      .reduce((a,e)=>a+num(e.data.amount),0);
+    return {br,sales,dailyExp,fixed,days:dailies.length};
+  });
+}
+
+// ---------- UI ----------
+const TABS=[['home','الرئيسية'],['daily','يومية فرع'],['suppliers','الموردين'],['goods','بضاعة واردة'],
+ ['expenses','المصاريف'],['withdrawals','مسحوبات الشركاء'],['reports','التقارير'],['settings','الإعدادات']];
+function buildNav(){
+  $('nav').innerHTML=TABS.map(([k,t])=>`<button class="${tab===k?'':'off'}" onclick="tab='${k}';buildNav();render()">${t}</button>`).join('');
+}
+function opts(list,sel){return list.map(x=>`<option ${x===sel?'selected':''}>${esc(x)}</option>`).join('');}
+function channelOpts(sel){return CHANNELS.map(([k,t])=>`<option value="${k}" ${k===sel?'selected':''}>${t}</option>`).join('');}
+function supplierOpts(){return suppliers().map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join('');}
+function delBtn(id){return `<button class="btn red" onclick="if(confirm('متأكد من الحذف؟'))dbDelete('${id}').then(render)">حذف</button>`;}
+
+function render(){
+  const m=$('main');
+  if(tab==='home'){
+    const liq=liquidity(), debt=suppliers().reduce((a,s)=>a+supplierBalance(s.id),0);
+    const stats=branchStats(today().slice(0,8)+'01',today());
+    m.innerHTML=`<div class="card"><h3>السيولة دلوقتي</h3><div class="grid">
+      ${CHANNELS.map(([k,t])=>`<div class="stat">${t}<b>${fmt(liq[k])}</b></div>`).join('')}
+      <div class="stat">إجمالي السيولة<b>${fmt(liq.total)}</b></div>
+      <div class="stat">مديونية الموردين<b>${fmt(debt)}</b></div></div></div>
+      <div class="card"><h3>مبيعات الشهر الحالي لكل فرع</h3><table><tr><th>الفرع</th><th>المبيعات</th><th>أيام مسجلة</th></tr>
+      ${stats.map(s=>`<tr><td>${s.br}</td><td>${fmt(s.sales)}</td><td>${s.days}</td></tr>`).join('')}</table></div>`;
+  }
+  if(tab==='daily'){
+    const rows=byKind('daily').slice().sort((a,b)=>b.data.date.localeCompare(a.data.date));
+    m.innerHTML=`<div class="card"><h3>يومية فرع</h3><div class="row">
+      <div><label>التاريخ</label><input type="date" id="d_date" value="${today()}"></div>
+      <div><label>الفرع</label><select id="d_branch">${opts(BRANCHES)}</select></div>
+      <div><label>إجمالي المبيعات</label><input type="number" id="d_sales" oninput="dailyCheck()"></div></div>
+      <div class="row">${CHANNELS.map(([k,t])=>`<div><label>${t}</label><input type="number" id="d_${k}" value="0" oninput="dailyCheck()"></div>`).join('')}
+      <div><label>مصاريف اليوم</label><input type="number" id="d_exp" value="0"></div></div>
+      <p id="d_check"></p><button class="btn" onclick="saveDaily()">حفظ اليومية</button></div>
+      <div class="card"><h3>اليوميات المسجلة</h3><table><tr><th>التاريخ</th><th>الفرع</th><th>مبيعات</th><th>كاش</th><th>فيزا</th><th>محفظة</th><th>إنستا باي</th><th>مصاريف</th><th></th></tr>
+      ${rows.map(e=>`<tr><td>${e.data.date}</td><td>${esc(e.data.branch)}</td><td>${fmt(e.data.sales)}</td><td>${fmt(e.data.cash)}</td><td>${fmt(e.data.visa)}</td><td>${fmt(e.data.wallet)}</td><td>${fmt(e.data.instapay)}</td><td>${fmt(e.data.expenses)}</td><td>${delBtn(e.id)}</td></tr>`).join('')}</table></div>`;
+  }
+  if(tab==='suppliers') renderSuppliers(m);
+  if(tab==='goods'){
+    const rows=byKind('shipment').slice().sort((a,b)=>b.data.date.localeCompare(a.data.date));
+    m.innerHTML=`<div class="card"><h3>بضاعة واردة</h3><div class="row">
+      <div><label>التاريخ</label><input type="date" id="g_date" value="${today()}"></div>
+      <div><label>المورد</label><select id="g_sup">${supplierOpts()}</select></div>
+      <div><label>الفرع المستلم</label><select id="g_branch">${opts(BRANCHES)}</select></div>
+      <div><label>قيمة البضاعة بالتكلفة</label><input type="number" id="g_value"></div>
+      <div><label>ملحوظة</label><input id="g_note"></div></div>
+      <p><button class="btn" onclick="saveGoods()">حفظ</button></p></div>
+      <div class="card"><table><tr><th>التاريخ</th><th>المورد</th><th>الفرع</th><th>القيمة</th><th></th></tr>
+      ${rows.map(e=>`<tr><td>${e.data.date}</td><td>${esc(suppliers().find(s=>s.id===e.data.supplierId)?.name||'')}</td><td>${esc(e.data.branch)}</td><td>${fmt(e.data.value)}</td><td>${delBtn(e.id)}</td></tr>`).join('')}</table></div>`;
+  }
+  if(tab==='expenses'){
+    const rows=byKind('expense').slice().sort((a,b)=>b.data.date.localeCompare(a.data.date));
+    m.innerHTML=`<div class="card"><h3>مصروف ثابت / عام</h3><div class="row">
+      <div><label>التاريخ</label><input type="date" id="x_date" value="${today()}"></div>
+      <div><label>النوع</label><select id="x_type"><option value="fixed">ثابت على فرع</option><option value="general">عام (مش على فرع)</option></select></div>
+      <div><label>الفرع</label><select id="x_branch">${opts(BRANCHES)}</select></div>
+      <div><label>البند</label><input id="x_name" placeholder="إيجار / مرتبات / كهربا..."></div>
+      <div><label>المبلغ</label><input type="number" id="x_amount"></div>
+      <div><label>اتدفع من</label><select id="x_channel">${channelOpts('cash')}</select></div></div>
+      <p><button class="btn" onclick="saveExpense()">حفظ</button></p></div>
+      <div class="card"><h3>تحويل قناة دفع لكاش (خصم التحويل مبلغ ثابت)</h3><div class="row">
+      <div><label>التاريخ</label><input type="date" id="c_date" value="${today()}"></div>
+      <div><label>من</label><select id="c_from">${channelOpts('visa')}</select></div>
+      <div><label>المبلغ المحول</label><input type="number" id="c_amount"></div>
+      <div><label>خصم التحويل (جنيه)</label><input type="number" id="c_ded" value="0"></div></div>
+      <p><button class="btn" onclick="saveConversion()">حفظ التحويل</button></p></div>
+      <div class="card"><table><tr><th>التاريخ</th><th>النوع</th><th>الفرع</th><th>البند</th><th>المبلغ</th><th></th></tr>
+      ${rows.map(e=>`<tr><td>${e.data.date}</td><td>${e.data.type==='fixed'?'ثابت':'عام'}</td><td>${e.data.type==='fixed'?esc(e.data.branch):'عام'}</td><td>${esc(e.data.name)}</td><td>${fmt(e.data.amount)}</td><td>${delBtn(e.id)}</td></tr>`).join('')}</table></div>`;
+  }
+  if(tab==='withdrawals'){
+    const rows=byKind('withdrawal').slice().sort((a,b)=>b.data.date.localeCompare(a.data.date));
+    m.innerHTML=`<div class="card"><h3>مسحوبات شريك</h3><div class="row">
+      <div><label>التاريخ</label><input type="date" id="w_date" value="${today()}"></div>
+      <div><label>اسم الشريك</label><input id="w_name"></div>
+      <div><label>المبلغ</label><input type="number" id="w_amount"></div>
+      <div><label>من</label><select id="w_channel">${channelOpts('cash')}</select></div></div>
+      <p><button class="btn" onclick="saveWithdrawal()">حفظ</button></p></div>
+      <div class="card"><table><tr><th>التاريخ</th><th>الشريك</th><th>المبلغ</th><th></th></tr>
+      ${rows.map(e=>`<tr><td>${e.data.date}</td><td>${esc(e.data.name)}</td><td>${fmt(e.data.amount)}</td><td>${delBtn(e.id)}</td></tr>`).join('')}</table></div>`;
+  }
+  if(tab==='reports') renderReports(m);
+  if(tab==='settings') renderSettings(m);
+}
+function dailyCheck(){
+  const sum=CHANNELS.reduce((a,[k])=>a+num($('d_'+k).value),0), sales=num($('d_sales').value);
+  $('d_check').innerHTML = Math.abs(sum-sales)<0.01
+    ? '<span class="ok">تمام: كاش+فيزا+محفظة+إنستا باي = إجمالي المبيعات</span>'
+    : `<span class="err">الفرق ${fmt(sales-sum)} جنيه — مجموع القنوات لازم يساوي إجمالي المبيعات</span>`;
+  return Math.abs(sum-sales)<0.01;
+}
+async function saveDaily(){
+  if(!$('d_date').value){alert('اختار التاريخ');return;}
+  if(num($('d_sales').value)<0){alert('المبيعات ما تبقاش بالسالب');return;}
+  if(!dailyCheck()){alert('راجع الأرقام: مجموع القنوات مش مساوي إجمالي المبيعات');return;}
+  if(byKind('daily').some(e=>e.data.date===$('d_date').value&&e.data.branch===$('d_branch').value)
+     &&!confirm('فيه يومية مسجلة أصلًا للفرع ده في التاريخ ده. متأكد إنك عاوز تضيف واحدة تانية؟'))return;
+  const data={date:$('d_date').value,branch:$('d_branch').value,sales:num($('d_sales').value),expenses:num($('d_exp').value)};
+  CHANNELS.forEach(([k])=>data[k]=num($('d_'+k).value));
+  await dbAdd('daily',data); render();
+}
+async function saveGoods(){ if(!$('g_sup').value){alert('ضيف مورد الأول من تبويب الموردين');return;}
+  if(num($('g_value').value)<=0){alert('اكتب قيمة البضاعة');return;}
+  await dbAdd('shipment',{date:$('g_date').value,supplierId:$('g_sup').value,branch:$('g_branch').value,value:num($('g_value').value),note:$('g_note').value}); render(); }
+async function saveExpense(){ if(num($('x_amount').value)<=0){alert('اكتب مبلغ المصروف');return;}
+  await dbAdd('expense',{date:$('x_date').value,type:$('x_type').value,branch:$('x_branch').value,name:$('x_name').value,amount:num($('x_amount').value),channel:$('x_channel').value}); render(); }
+async function saveConversion(){ if(num($('c_amount').value)<=0){alert('اكتب المبلغ المحول');return;}
+  await dbAdd('conversion',{date:$('c_date').value,from:$('c_from').value,amount:num($('c_amount').value),deduction:num($('c_ded').value)}); render(); }
+async function saveWithdrawal(){ if(!$('w_name').value.trim()){alert('اكتب اسم الشريك');return;}
+  if(num($('w_amount').value)<=0){alert('اكتب مبلغ المسحوب');return;}
+  await dbAdd('withdrawal',{date:$('w_date').value,name:$('w_name').value,amount:num($('w_amount').value),channel:$('w_channel').value}); render(); }
+
+function renderSuppliers(m){
+  const sups=suppliers();
+  m.innerHTML=`<div class="card"><h3>مورد جديد</h3><div class="row">
+    <div><label>اسم المورد</label><input id="s_name"></div>
+    <div><label>المديونية الافتتاحية</label><input type="number" id="s_open" value="0"></div></div>
+    <p><button class="btn" onclick="addSupplier()">إضافة مورد</button></p></div>
+    <div class="card"><h3>سداد لمورد (بتاريخ السداد الفعلي)</h3><div class="row">
+    <div><label>تاريخ السداد</label><input type="date" id="p_date" value="${today()}"></div>
+    <div><label>المورد</label><select id="p_sup">${supplierOpts()}</select></div>
+    <div><label>المبلغ</label><input type="number" id="p_amount"></div>
+    <div><label>من</label><select id="p_channel">${channelOpts('cash')}</select></div></div>
+    <p><button class="btn" onclick="addPayment()">حفظ السداد</button></p></div>
+    <div class="card"><h3>مرتجع لمورد</h3><div class="row">
+    <div><label>التاريخ</label><input type="date" id="r_date" value="${today()}"></div>
+    <div><label>المورد</label><select id="r_sup">${supplierOpts()}</select></div>
+    <div><label>الفرع (اختياري)</label><select id="r_branch"><option value="">—</option>${opts(BRANCHES)}</select></div>
+    <div><label>القيمة</label><input type="number" id="r_value"></div></div>
+    <p><button class="btn" onclick="addReturn()">حفظ المرتجع</button></p></div>
+    ${sups.map(s=>{
+      const pays=byKind('payment').filter(e=>e.data.supplierId===s.id).sort((a,b)=>a.data.date.localeCompare(b.data.date));
+      const ships=byKind('shipment').filter(e=>e.data.supplierId===s.id);
+      const rets=byKind('supplier_return').filter(e=>e.data.supplierId===s.id);
+      return `<div class="card"><h3>${esc(s.name)} — الرصيد المستحق: ${fmt(supplierBalance(s.id))} جنيه</h3>
+      <p><button class="btn gray" onclick="editSupplierDebt('${s.id}')">تعديل المديونية الافتتاحية</button>
+      <button class="btn red" onclick="if(confirm('حذف المورد ده؟ سداداته وبضاعته هتفضل مسجلة بس مش هتظهر تحت اسمه'))dbDelete('${s.id}').then(render)">حذف المورد</button></p>
+      <p class="small">افتتاحي ${fmt(s.openingDebt)} · بضاعة واردة ${fmt(ships.reduce((a,e)=>a+num(e.data.value),0))} · مرتجعات ${fmt(rets.reduce((a,e)=>a+num(e.data.value),0))} · سدادات ${fmt(pays.reduce((a,e)=>a+num(e.data.amount),0))}</p>
+      <table><tr><th>تاريخ السداد الفعلي</th><th>المبلغ</th><th></th></tr>
+      ${pays.map(e=>`<tr><td>${e.data.date}</td><td>${fmt(e.data.amount)}</td><td>${delBtn(e.id)}</td></tr>`).join('')||'<tr><td colspan="3">لسه مفيش سدادات</td></tr>'}</table></div>`;
+    }).join('')}`;
+}
+async function addSupplier(){
+  const name=$('s_name').value.trim();
+  if(!name){alert('اكتب اسم المورد');return;}
+  if(suppliers().some(x=>x.name.trim()===name)&&!confirm('فيه مورد بنفس الاسم أصلًا، متأكد؟'))return;
+  await dbAdd('supplier',{name,openingDebt:num($('s_open').value)}); render();
+}
+async function addPayment(){
+  if(!$('p_sup').value){alert('ضيف مورد الأول');return;}
+  if(num($('p_amount').value)<=0){alert('اكتب مبلغ السداد');return;}
+  await dbAdd('payment',{date:$('p_date').value,supplierId:$('p_sup').value,amount:num($('p_amount').value),channel:$('p_channel').value}); render();
+}
+async function addReturn(){
+  if(!$('r_sup').value){alert('ضيف مورد الأول');return;}
+  if(num($('r_value').value)<=0){alert('اكتب قيمة المرتجع');return;}
+  await dbAdd('supplier_return',{date:$('r_date').value,supplierId:$('r_sup').value,branch:$('r_branch').value,value:num($('r_value').value)}); render();
+}
+async function editSupplierDebt(id){
+  const sup=suppliers().find(x=>x.id===id); if(!sup)return;
+  const v=prompt('المديونية الافتتاحية لـ '+sup.name+' (جنيه):',num(sup.openingDebt));
+  if(v===null)return;
+  await dbUpdate(id,{name:sup.name,openingDebt:num(v)}); render();
+}
+let repFrom=today().slice(0,8)+'01', repTo=today();
+function renderReports(m){
+  const from=repFrom,to=repTo;
+  const len=Math.max(1,(new Date(to)-new Date(from))/864e5+1);
+  const prevTo=new Date(new Date(from)-864e5).toISOString().slice(0,10);
+  const prevFrom=new Date(new Date(from)-len*864e5).toISOString().slice(0,10);
+  const stats=branchStats(from,to), prev=branchStats(prevFrom,prevTo);
+  const totalSales=stats.reduce((a,s)=>a+s.sales,0), prevSales=prev.reduce((a,s)=>a+s.sales,0);
+  const general=byKind('expense').filter(e=>e.data.type==='general'&&inRange(e.data.date,from,to)).reduce((a,e)=>a+num(e.data.amount),0);
+  const convDed=byKind('conversion').filter(e=>inRange(e.data.date,from,to)).reduce((a,e)=>a+num(e.data.deduction),0);
+  const liq=liquidity(), debt=suppliers().reduce((a,s)=>a+supplierBalance(s.id),0);
+  const pays=byKind('payment').filter(e=>inRange(e.data.date,from,to)).sort((a,b)=>a.data.date.localeCompare(b.data.date));
+  const change=prevSales?((totalSales-prevSales)/prevSales*100):null;
+  // monthly profitability for month of repTo
+  const month=to.slice(0,7);
+  const closing=byKind('closing').find(e=>e.data.month===month);
+  const prevClosing=[...byKind('closing')].filter(e=>e.data.month<month).sort((a,b)=>b.data.month.localeCompare(a.data.month))[0];
+  const s=settings();
+  const profitRows=BRANCHES.map(br=>{
+    const st=branchStats(month+'-01',month+'-31').find(x=>x.br===br);
+    const openingInv=prevClosing?num(prevClosing.data[br]):num((s.openingGoods||{})[br]);
+    const received=byKind('shipment').filter(e=>e.data.branch===br&&e.data.date.startsWith(month)).reduce((a,e)=>a+num(e.data.value),0)
+      -byKind('supplier_return').filter(e=>e.data.branch===br&&e.data.date.startsWith(month)).reduce((a,e)=>a+num(e.data.value),0);
+    const closeInv=closing?num(closing.data[br]):null;
+    const cogs=closeInv===null?null:openingInv+received-closeInv;
+    const net=cogs===null?null:st.sales-cogs-st.dailyExp-st.fixed;
+    return {br,sales:st.sales,openingInv,received,closeInv,cogs,dailyExp:st.dailyExp,fixed:st.fixed,net};
+  });
+  const branchNetSum=profitRows.reduce((a,r)=>a+(r.net||0),0);
+  const companyNet=profitRows.every(r=>r.net!==null)?branchNetSum-general-convDed:null;
+  m.innerHTML=`<div class="card"><h3>فترة التقرير</h3><div class="row">
+    <div><label>من</label><input type="date" id="rep_from" value="${from}"></div>
+    <div><label>إلى</label><input type="date" id="rep_to" value="${to}"></div>
+    <div><button class="btn" onclick="repFrom=document.getElementById('rep_from').value;repTo=document.getElementById('rep_to').value;render()">عرض</button></div></div>
+    <p>إجمالي المبيعات <b>${fmt(totalSales)}</b> جنيه
+    ${change===null?'':`· مقارنة بالفترة اللي قبلها (${prevFrom} إلى ${prevTo}): <b class="${change>=0?'ok':'err'}">${change>=0?'+':''}${change.toFixed(1)}%</b>`}</p>
+    <p>السيولة ${fmt(liq.total)} قدام مديونية موردين ${fmt(debt)} ${liq.total>=debt?'<span class="ok">— السيولة مغطية المديونية</span>':'<span class="err">— السيولة أقل من المديونية</span>'}</p>
+    ${stats.map(st=>{
+      const share=totalSales?st.sales/totalSales*100:0;
+      const fixedPct=st.sales?st.fixed/st.sales*100:0;
+      const missing=len-st.days;
+      return `<div class="stat" style="margin:6px 0"><b>${st.br}</b> مبيعات ${fmt(st.sales)} (${share.toFixed(1)}% من الإجمالي)
+        · مصاريف يومية ${fmt(st.dailyExp)} · ثابتة ${fmt(st.fixed)} (${fixedPct.toFixed(1)}% من مبيعاته)</div>
+        ${fixedPct>25?`<div class="warn">⚠️ ${st.br}: المصاريف الثابتة عدت ٢٥٪ من المبيعات (${fixedPct.toFixed(1)}٪) — بره المنطقة الآمنة</div>`:''}
+        ${missing>0?`<div class="warn">⚠️ ${st.br}: ناقص ${missing} يومية في الفترة دي</div>`:''}`;
+    }).join('')}
+    <p class="small">مصاريف عامة في الفترة: ${fmt(general)} · خصومات تحويل: ${fmt(convDed)}</p></div>
+  <div class="card"><h3>ربحية شهر ${month} لكل فرع</h3>
+    ${closing?'':'<div class="warn">لسه ما اتسجلش جرد آخر الشهر ده، فصافي الربح مش هيتحسب. سجله من الإعدادات.</div>'}
+    <table><tr><th>الفرع</th><th>مبيعات</th><th>بضاعة أول المدة</th><th>وارد</th><th>جرد آخر الشهر</th><th>تكلفة البضاعة المباعة</th><th>يومية</th><th>ثابتة</th><th>صافي الفرع</th></tr>
+    ${profitRows.map(r=>`<tr><td>${r.br}</td><td>${fmt(r.sales)}</td><td>${fmt(r.openingInv)}</td><td>${fmt(r.received)}</td>
+      <td>${r.closeInv===null?'—':fmt(r.closeInv)}</td><td>${r.cogs===null?'—':fmt(r.cogs)}</td><td>${fmt(r.dailyExp)}</td><td>${fmt(r.fixed)}</td>
+      <td><b>${r.net===null?'—':fmt(r.net)}</b></td></tr>`).join('')}</table>
+    ${companyNet!==null?`<p>صافي الشركة بعد المصاريف العامة وخصومات التحويل: <b>${fmt(companyNet)}</b> جنيه</p>`:''}
+    ${profitRows.some(r=>r.cogs!==null&&r.cogs<0)?'<div class="warn">⚠️ تكلفة بضاعة مباعة بالسالب في فرع — راجع الجرد والوارد</div>':''}</div>
+  <div class="card"><h3>السدادات اللي تمت فعلًا في الفترة</h3>
+    <table><tr><th>تاريخ السداد</th><th>المورد</th><th>المبلغ</th><th>من</th></tr>
+    ${pays.map(e=>`<tr><td>${e.data.date}</td><td>${esc(suppliers().find(s=>s.id===e.data.supplierId)?.name||'')}</td><td>${fmt(e.data.amount)}</td><td>${CHANNELS.find(c=>c[0]===e.data.channel)?.[1]||''}</td></tr>`).join('')||'<tr><td colspan="4">مفيش سدادات في الفترة دي</td></tr>'}</table>
+    <p>إجمالي السدادات: <b>${fmt(pays.reduce((a,e)=>a+num(e.data.amount),0))}</b></p>
+    <button class="btn" onclick="downloadPayments()">تنزيل تقرير السدادات Excel</button></div>`;
+}
+function downloadPayments(){
+  const pays=byKind('payment').filter(e=>inRange(e.data.date,repFrom,repTo)).sort((a,b)=>a.data.date.localeCompare(b.data.date));
+  let csv='\ufeffتاريخ السداد,المورد,المبلغ,من\n'+pays.map(e=>[e.data.date,'"'+(suppliers().find(s=>s.id===e.data.supplierId)?.name||'').replace(/"/g,'""')+'"',e.data.amount,CHANNELS.find(c=>c[0]===e.data.channel)?.[1]||''].join(',')).join('\n');
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));
+  a.download='supplier-payments.csv';a.click();
+}
+function renderSettings(m){
+  const s=settings();
+  m.innerHTML=`<div class="card"><h3>الأرصدة الافتتاحية (قابلة للتعديل في أي وقت)</h3>
+    <div class="row">${CHANNELS.map(([k,t])=>`<div><label>سيولة افتتاحية — ${t}</label><input type="number" id="op_${k}" value="${num(s.opening[k])}"></div>`).join('')}</div>
+    <div class="row">${BRANCHES.map(br=>`<div><label>بضاعة أول المدة بالتكلفة — ${br}</label><input type="number" id="og_${br}" value="${num((s.openingGoods||{})[br])}"></div>`).join('')}
+    <div><label>تاريخ بداية التسجيل</label><input type="date" id="op_start" value="${s.startDate||''}"></div></div>
+    <p><button class="btn" onclick="saveSettings()">حفظ الأرصدة الافتتاحية</button></p>
+    <p class="small">مديونية كل مورد الافتتاحية بتتكتب عند إضافة المورد وتتعدل بعد كده من تبويب الموردين.</p></div>
+  <div class="card"><h3>جرد آخر الشهر بالتكلفة</h3><div class="row">
+    <div><label>الشهر</label><input type="month" id="cl_month" value="${today().slice(0,7)}"></div>
+    ${BRANCHES.map(br=>`<div><label>${br}</label><input type="number" id="cl_${br}"></div>`).join('')}</div>
+    <p><button class="btn" onclick="saveClosing()">حفظ الجرد</button></p>
+    <table><tr><th>الشهر</th>${BRANCHES.map(b=>`<th>${b}</th>`).join('')}<th></th></tr>
+    ${byKind('closing').sort((a,b)=>b.data.month.localeCompare(a.data.month)).map(e=>`<tr><td>${e.data.month}</td>${BRANCHES.map(b=>`<td>${fmt(e.data[b])}</td>`).join('')}<td>${delBtn(e.id)}</td></tr>`).join('')}</table></div>
+  <div class="card"><h3>تغيير الباسورد بتاعي</h3><div class="row">
+    <div><label>الباسورد الجديد</label><input type="password" id="np"></div>
+    <div><button class="btn" onclick="changeMyPassword()">تغيير</button></div></div><p id="np_msg"></p></div>
+  ${me.role==='admin'?`<div class="card"><h3>إدارة المستخدمين (أدمن)</h3><div id="usersBox">بيتحمل...</div>
+    <h4>مستخدم جديد</h4><div class="row">
+    <div><label>اسم المستخدم (إنجليزي)</label><input id="nu_user"></div>
+    <div><label>الاسم الظاهر</label><input id="nu_name"></div>
+    <div><label>باسورد مبدئي</label><input id="nu_pass"></div>
+    <div><button class="btn" onclick="adminAddUser()">إضافة</button></div></div><p id="nu_msg"></p></div>`:''}`;
+  if(me.role==='admin') loadUsers();
+}
+async function saveSettings(){
+  const data={opening:{},openingGoods:{},startDate:$('op_start').value};
+  CHANNELS.forEach(([k])=>data.opening[k]=num($('op_'+k).value));
+  BRANCHES.forEach(br=>data.openingGoods[br]=num($('og_'+br).value));
+  const existing=byKind('settings')[0];
+  if(existing) await dbUpdate(existing.id,data); else await dbAdd('settings',data);
+  alert('اتحفظت الأرصدة الافتتاحية'); render();
+}
+async function saveClosing(){
+  const month=$('cl_month').value, data={month};
+  BRANCHES.forEach(br=>data[br]=num($('cl_'+br).value));
+  const existing=byKind('closing').find(e=>e.data.month===month);
+  if(existing) await dbUpdate(existing.id,data); else await dbAdd('closing',data);
+  alert('اتحفظ جرد شهر '+month); render();
+}
+async function changeMyPassword(){
+  const p=$('np').value;
+  if(p.length<6){$('np_msg').innerHTML='<span class="err">الباسورد ٦ حروف على الأقل</span>';return;}
+  try{
+    if(sb){ const {error}=await sb.auth.updateUser({password:p}); if(error)throw error; }
+    else{ const users=JSON.parse(localStorage.getItem('retro_acc_users'));
+      users.find(u=>u.username===me.username).password=p;
+      localStorage.setItem('retro_acc_users',JSON.stringify(users)); }
+    $('np_msg').innerHTML='<span class="ok">اتغير الباسورد</span>';
+  }catch(e){ $('np_msg').innerHTML='<span class="err">'+esc(e.message)+'</span>'; }
+}
+async function loadUsers(){
+  const box=$('usersBox'); if(!box)return;
+  let users;
+  if(sb){ const {data,error}=await sb.from('acc_profiles').select('*').order('username');
+    if(error){box.textContent=error.message;return;} users=data; }
+  else users=JSON.parse(localStorage.getItem('retro_acc_users')||'[]');
+  box.innerHTML=`<table><tr><th>المستخدم</th><th>الاسم</th><th>الدور</th><th>الحالة</th><th>تعيين باسورد</th><th></th></tr>
+    ${users.map(u=>`<tr><td>${esc(u.username)}</td><td>${esc(u.display_name||'')}</td><td>${u.role==='admin'?'أدمن':'مستخدم'}</td>
+    <td>${u.active?'شغال':'موقوف'}</td>
+    <td><input type="password" id="rp_${esc(u.username)}" placeholder="باسورد جديد" style="width:130px">
+    <button class="btn gray" onclick="adminReset('${esc(u.username)}')">تعيين</button></td>
+    <td>${u.username!==me.username?`<button class="btn ${u.active?'amber':'gray'}" onclick="adminToggle('${u.id}',${!u.active})">${u.active?'إيقاف':'تفعيل'}</button>`:''}</td></tr>`).join('')}</table>`;
+}
+async function adminReset(username){
+  const p=$('rp_'+username).value;
+  if(p.length<6){alert('الباسورد ٦ حروف على الأقل');return;}
+  try{
+    if(sb){ const {error}=await sb.rpc('acc_admin_set_password',{target_username:username,new_password:p});
+      if(error)throw error; }
+    else{ const users=JSON.parse(localStorage.getItem('retro_acc_users'));
+      users.find(u=>u.username===username).password=p;
+      localStorage.setItem('retro_acc_users',JSON.stringify(users)); }
+    alert('اتعين باسورد جديد لـ '+username);
+  }catch(e){ alert(e.message); }
+}
+async function adminToggle(id,active){
+  if(sb){ const {error}=await sb.from('acc_profiles').update({active}).eq('id',id);
+    if(error){alert(error.message);return;} }
+  else{ const users=JSON.parse(localStorage.getItem('retro_acc_users'));
+    users.find(u=>u.id===id).active=active;
+    localStorage.setItem('retro_acc_users',JSON.stringify(users)); }
+  loadUsers();
+}
+async function adminAddUser(){
+  const u=$('nu_user').value.trim().toLowerCase(), name=$('nu_name').value, p=$('nu_pass').value;
+  try{
+    if(sb){
+      const tmp=supabase.createClient(RETRO_CONFIG.url,RETRO_CONFIG.anonKey,{auth:{storageKey:'retro-tmp',persistSession:false}});
+      const {data,error}=await tmp.auth.signUp({email:u+'@retro.local',password:p});
+      if(error)throw error;
+      if(!data.user||(data.user.identities&&data.user.identities.length===0))
+        throw new Error('الحساب محتاج تأكيد إيميل أو موجود أصلًا — راجع إعدادات Supabase');
+      const {error:pe}=await sb.from('acc_profiles').insert({id:data.user.id,username:u,display_name:name,role:'staff',active:true});
+      if(pe)throw pe;
+    } else {
+      const users=JSON.parse(localStorage.getItem('retro_acc_users')||'[]');
+      if(users.some(x=>x.username===u)) throw new Error('المستخدم موجود');
+      users.push({id:crypto.randomUUID(),username:u,display_name:name,role:'staff',active:true,password:p});
+      localStorage.setItem('retro_acc_users',JSON.stringify(users));
+    }
+    $('nu_msg').innerHTML='<span class="ok">اتضاف المستخدم</span>'; loadUsers();
+  }catch(e){ $('nu_msg').innerHTML='<span class="err">'+esc(e.message)+'</span>'; }
+}
+</script>
+</body>
+</html>

@@ -234,7 +234,7 @@ function branchStats(from,to){
 }
 
 // ---------- UI ----------
-const TABS=[['home','الرئيسية'],['daily','يومية فرع'],['suppliers','الموردين'],['goods','رصيد الاستوك'],
+const TABS=[['home','الرئيسية'],['daily','يومية فرع'],['suppliers','الموردين'],['goods','التحديث الأسبوعي للمخازن'],
  ['expenses','المصاريف'],['withdrawals','مسحوبات الشركاء'],['reports','التقارير'],['settings','الإعدادات']];
 function buildNav(){
   $('nav').innerHTML=TABS.map(([k,t])=>`<button class="${tab===k?'':'off'}" onclick="tab='${k}';buildNav();render()">${t}</button>`).join('');
@@ -318,7 +318,7 @@ function snapshotCompare(){
 }
 function renderStock(m){
   const rows=byKind('shipment').slice().sort((a,b)=>b.data.date.localeCompare(a.data.date));
-  m.innerHTML=`<div class="card"><h3>رفع رصيد الاستوك</h3>
+  m.innerHTML=`<div class="card"><h3>التحديث الأسبوعي للمخازن</h3>
     <p class="small">ارفع نفس ملف رصيد الاستوك كل أسبوع بعد قفل مبيعات الأحد، ومرة آخر يوم في الشهر. السيستم بيحسب الفروع والمخزن الرئيسي بآخر تكلفة، وبيستبعد أونلاين وElora.</p>
     <div class="row"><div><label>تاريخ الرصيد</label><input type="date" id="st_date" value="${today()}"></div>
     <div><label>ملف الإكسل</label><input type="file" id="st_file" accept=".xlsx,.xls" onchange="previewStock()"></div></div>
@@ -464,7 +464,7 @@ function renderReports(m){
   const closeSnap=snaps[snaps.length-1], openSnap=snaps[snaps.length-2];
   let stockReport='';
   if(!closeSnap||!openSnap){
-    stockReport=`<div class="warn">ارفع رصيد استوك أسبوعي مرتين على الأقل من تبويب «رصيد الاستوك» عشان تكلفة البضاعة المباعة والربحية يتحسبوا من غير إدخال بضاعة واردة لكل فرع.</div>`;
+    stockReport=`<div class="warn">ارفع رصيد استوك أسبوعي مرتين على الأقل من تبويب «التحديث الأسبوعي للمخازن» عشان تكلفة البضاعة المباعة والربحية يتحسبوا من غير إدخال بضاعة واردة لكل فرع.</div>`;
   }else{
     const pFrom=new Date(new Date(openSnap.data.date).getTime()+864e5).toISOString().slice(0,10), pTo=closeSnap.data.date;
     const pStats=branchStats(pFrom,pTo), pSales=pStats.reduce((a,x)=>a+x.sales,0);

@@ -358,10 +358,9 @@ function render(){
       <div><label>مبلغ السلفة</label><input type="text" inputmode="decimal" data-money="1" autocomplete="off" placeholder="0" id="a_amount"></div></div>
       <p class="warn" id="a_noemp" style="display:${branchEmployees(BRANCHES[0]).length?'none':'block'}">سجّل الموظفين الأول من تبويب «مرتبات الموظفين»، وبعدين ارجع هنا اختار الموظف من القائمة عشان السلفة تتربط بمرتبه تلقائيًا.</p>
       <p><button class="btn" id="a_save" ${branchEmployees(BRANCHES[0]).length?'':'disabled'} onclick="saveAdvance()">حفظ السلفة</button></p>
-      <table><tr><th>التاريخ</th><th>الموظف</th><th>الفرع</th><th>المبلغ</th><th>الحالة</th><th></th></tr>
+      <table><tr><th>التاريخ</th><th>الموظف</th><th>الفرع</th><th>المبلغ</th><th>الحالة</th></tr>
       ${byKind('advance').slice().sort((a,b)=>b.data.date.localeCompare(a.data.date)).map(e=>`<tr><td>${e.data.date}</td><td>${esc(e.data.employee)}</td><td>${esc(e.data.branch)}</td><td>${fmt(e.data.amount)}</td>
-        <td>${e.data.settled?`<span class="ok">اتخصمت ${e.data.settledDate||''}</span>`:'<span class="err">لسه ما اتخصمتش</span>'}</td>
-        <td>${e.data.settled?'':`<button class="btn amber" onclick="settleAdvance('${e.id}')">اتخصمت من المرتب</button>`} ${delBtn(e.id)}</td></tr>`).join('')||'<tr><td colspan="6">لسه مفيش سلف مسجلة</td></tr>'}</table>
+        <td>${e.data.settled?`<span class="ok">اتخصمت ${e.data.settledDate||''}</span>`:'<span class="err">لسه ما اتخصمتش</span>'}</td></tr>`).join('')||'<tr><td colspan="5">لسه مفيش سلف مسجلة</td></tr>'}</table>
       <p>إجمالي السلف اللي لسه ما اتخصمتش: <b>${fmt(advancesOutstanding().reduce((a,e)=>a+num(e.data.amount),0))}</b> جنيه</p></div>
       <div class="card"><h3>اليوميات المسجلة</h3><table><tr><th>التاريخ</th><th>الفرع</th><th>مبيعات</th><th>كاش</th><th>فيزا</th><th>محفظة</th><th>إنستا باي</th><th>مصاريف</th><th></th></tr>
       ${rows.map(e=>`<tr><td>${e.data.date}</td><td>${esc(e.data.branch)}</td><td>${fmt(e.data.sales)}</td><td>${fmt(e.data.cash)}</td><td>${fmt(e.data.visa)}</td><td>${fmt(e.data.wallet)}</td><td>${fmt(e.data.instapay)}</td><td>${fmt(dailyExpTotal(e))}${Object.keys(dailyExpCats(e)).length?`<br><span class="small">${Object.entries(dailyExpCats(e)).map(([k,v])=>esc(k)+' '+fmt(v)).join(' · ')}</span>`:''}</td><td><button class="btn gray" onclick="editDaily('${e.id}')">تعديل</button> ${delBtn(e.id)}</td></tr>`).join('')}</table></div>`;
@@ -516,12 +515,6 @@ async function saveAdvance(){
   await dbAdd('advance',{date:$('a_date').value,branch:emp.data.branch,employeeId:emp.id,employee:emp.data.name,amount:num($('a_amount').value),settled:false});
   render();
 }
-async function settleAdvance(id){
-  const e=byKind('advance').find(x=>x.id===id); if(!e)return;
-  if(!confirm('السلفة دي اتخصمت فعلًا من مرتب '+e.data.employee+'؟'))return;
-  await dbUpdate(id,{...e.data,settled:true,settledDate:today()}); render();
-}
-
 let payrollMonth=today().slice(0,7);
 function renderSalaries(m){
   const emps=employees().slice().sort((a,b)=>a.data.branch.localeCompare(b.data.branch)||a.data.name.localeCompare(b.data.name));

@@ -62,6 +62,24 @@ const CONFIGURED = !!(window.RETRO_CONFIG && RETRO_CONFIG.url && !RETRO_CONFIG.u
 let sb=null, me=null, entries=[], tab='home', sbLoading=false;
 window.addEventListener('unhandledrejection',e=>alert('حصلت مشكلة: '+((e.reason&&e.reason.message)||e.reason||'غير معروفة')));
 document.addEventListener('keydown',e=>{ if(e.key==='Enter'&&document.getElementById('app').classList.contains('hidden')) login(); });
+// خانات الفلوس: فاضية و placeholder صفر، تتحدد كلها عند اللمس، والأرقام العربية تتحول لإنجليزية
+function normalizeNumberInput(el){
+  let v=String(el.value??'')
+    .replace(/[٠-٩]/g,d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d))
+    .replace(/[۰-۹]/g,d=>'۰۱۲۳۴۵۶۷۸۹'.indexOf(d))
+    .replace(/٫/g,'.').replace(/[,٬\s]/g,'')
+    .replace(/[^0-9.\-]/g,'');
+  const neg=v.startsWith('-'); v=v.replace(/-/g,'');
+  const parts=v.split('.'); if(parts.length>2)v=parts[0]+'.'+parts.slice(1).join('');
+  v=v.replace(/^0+(?=\d)/,''); // شيل الأصفار اللي في الأول: 0710 تبقى 710
+  el.value=(neg&&v?'-':'')+v;
+}
+document.addEventListener('focusin',e=>{
+  if(e.target.matches&&e.target.matches('input[data-money]')) setTimeout(()=>{try{e.target.select();}catch(_){}},0);
+});
+document.addEventListener('input',e=>{
+  if(e.target.matches&&e.target.matches('input[data-money]')) normalizeNumberInput(e.target);
+});
 function initSb(){
   if(sb||!CONFIGURED) return !!sb;
   if(window.supabase){ sb=supabase.createClient(RETRO_CONFIG.url, RETRO_CONFIG.anonKey); checkSession(); return true; }
@@ -78,7 +96,7 @@ function initSb(){
 if(CONFIGURED) initSb();
 else document.getElementById('configWarn').classList.remove('hidden');
 
-const num=v=>parseFloat(v)||0;
+const num=v=>parseFloat(String(v??'').replace(/[٠-٩]/g,d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[۰-۹]/g,d=>'۰۱۲۳۴۵۶۷۸۹'.indexOf(d)).replace(/٫/g,'.').replace(/[,٬\s]/g,''))||0;
 const fmt=v=>num(v).toLocaleString('en-US',{maximumFractionDigits:2});
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const today=()=>new Date().toISOString().slice(0,10);
@@ -201,7 +219,9 @@ async function checkSession(){ // لو فيه جلسة محفوظة ادخل ع�
 async function logout(){ if(sb) await sb.auth.signOut(); location.reload(); }
 async function loadAll(manual){
   try{ await dbLoad(); $('syncInfo').textContent='آخر مزامنة '+new Date().toLocaleTimeString('ar-EG');
-    render(); }catch(e){ if(manual) alert('مشكلة مزامنة: '+e.message); }
+    const ae=document.activeElement;
+    const typing=ae&&['INPUT','SELECT','TEXTAREA'].includes(ae.tagName)&&ae.closest('#main');
+    if(manual||!typing) render(); }catch(e){ if(manual) alert('مشكلة مزامنة: '+e.message); }
 }
 // ---------- calculations ----------
 function liquidity(){
@@ -224,6 +244,27 @@ function supplierBalance(id){
   byKind('supplier_return').filter(e=>e.data.supplierId===id).forEach(e=>b-=num(e.data.value));
   byKind('payment').filter(e=>e.data.supplierId===id).forEach(e=>b-=num(e.data.amount));
   return b;
+}
+function capital(){
+  const liq=liquidity(), snaps=snapshots(), latestSnap=snaps[snaps.length-1]||null;
+  const stock=latestSnap?num(latestSnap.data.totalValue):0;
+  const assets=byKind('asset').reduce((a,e)=>a+num(e.data.cost),0);
+  const debt=suppliers().reduce((a,s)=>a+supplierBalance(s.id),0);
+  return {liquidity:liq.total,channels:liq,stock,stockDate:latestSnap?latestSnap.data.date:'',hasStock:!!latestSnap,assets,debt,total:liq.total+stock+assets-debt};
+}
+function capitalCard(){
+  const c=capital();
+  return `<div class="card"><h3>رأس المال</h3>
+    <div class="grid">
+      <div class="stat">السيولة دلوقتي (كل القنوات)<b>${fmt(c.liquidity)}</b></div>
+      <div class="stat">قيمة البضاعة (آخر رصيد استوك${c.stockDate?' — '+c.stockDate:''})<b>${fmt(c.stock)}</b></div>
+      <div class="stat">إجمالي الأصول<b>${fmt(c.assets)}</b></div>
+      <div class="stat">مديونية الموردين المستحقة<b>− ${fmt(c.debt)}</b></div>
+      <div class="stat">رأس المال<b>${fmt(c.total)}</b></div>
+    </div>
+    <p class="small">رأس المال = السيولة + قيمة البضاعة + الأصول − مديونية الموردين. السيولة شاملة الأرصدة الافتتاحية وكل الحركات المسجلة: ${CHANNELS.map(([k,t])=>t+' '+fmt(c.channels[k])).join(' · ')} جنيه.</p>
+    ${c.hasStock?'':'<div class="warn">⚠️ لسه مفيش رصيد استوك مرفوع من تبويب «التحديث الأسبوعي للمخازن»، فقيمة البضاعة محسوبة صفر ورأس المال اللي ظاهر ده ناقص قيمة البضاعة.</div>'}
+  </div>`;
 }
 function inRange(d,from,to){ return (!from||d>=from)&&(!to||d<=to); }
 function advancesOutstanding(){ return byKind('advance').filter(e=>!e.data.settled); }
@@ -296,6 +337,7 @@ function render(){
       <div class="stat">إجمالي السيولة<b>${fmt(liq.total)}</b></div>
       <div class="stat">مديونية الموردين<b>${fmt(debt)}</b></div>
       <div class="stat">سلف موظفين لسه ما اتخصمتش<b>${fmt(advancesOutstanding().reduce((a,e)=>a+num(e.data.amount),0))}</b></div></div></div>
+      ${capitalCard()}
       <div class="card"><h3>مبيعات الشهر الحالي لكل فرع</h3><table><tr><th>الفرع</th><th>المبيعات</th><th>أيام مسجلة</th></tr>
       ${stats.map(s=>`<tr><td>${s.br}</td><td>${fmt(s.sales)}</td><td>${s.days}</td></tr>`).join('')}</table></div>`;
   }
@@ -304,10 +346,10 @@ function render(){
     m.innerHTML=`<div class="card"><h3>يومية فرع</h3><div class="row">
       <div><label>التاريخ</label><input type="date" id="d_date" value="${today()}"></div>
       <div><label>الفرع</label><select id="d_branch">${opts(BRANCHES)}</select></div>
-      <div><label>إجمالي المبيعات</label><input type="number" id="d_sales" oninput="dailyCheck()"></div></div>
-      <div class="row">${CHANNELS.map(([k,t])=>`<div><label>${t}</label><input type="number" id="d_${k}" value="0" oninput="dailyCheck()"></div>`).join('')}</div>
+      <div><label>إجمالي المبيعات</label><input type="text" inputmode="decimal" data-money="1" autocomplete="off" placeholder="0" id="d_sales" oninput="dailyCheck()"></div></div>
+      <div class="row">${CHANNELS.map(([k,t])=>`<div><label>${t}</label><input type="text" inputmode="decimal" data-money="1" autocomplete="off" id="d_${k}" placeholder="0" oninput="dailyCheck()"></div>`).join('')}</div>
       <h4>مصاريف تشغيل اليوم (مصنفة)</h4>
-      <div class="row">${DAILY_EXP_CATS.map((c,i)=>`<div><label>${c}</label><input type="number" id="d_exp_${i}" value="0" oninput="dailyExpSum()"></div>`).join('')}</div>
+      <div class="row">${DAILY_EXP_CATS.map((c,i)=>`<div><label>${c}</label><input type="text" inputmode="decimal" data-money="1" autocomplete="off" id="d_exp_${i}" placeholder="0" oninput="dailyExpSum()"></div>`).join('')}</div>
       <p>إجمالي مصاريف اليوم: <b id="d_exp_total">0</b> جنيه</p>
       <p id="d_check"></p><button class="btn" onclick="saveDaily()">حفظ اليومية</button></div>
       <div class="card"><h3>سلفة موظف</h3>
@@ -315,7 +357,7 @@ function render(){
       <div class="row"><div><label>التاريخ</label><input type="date" id="a_date" value="${today()}"></div>
       <div><label>الفرع</label><select id="a_branch" onchange="updateAdvanceEmployees()">${opts(BRANCHES)}</select></div>
       <div><label>اسم الموظف</label><select id="a_employee" ${branchEmployees(BRANCHES[0]).length?'':'disabled'}>${advanceEmployeeOpts(BRANCHES[0])}</select></div>
-      <div><label>مبلغ السلفة</label><input type="number" id="a_amount"></div></div>
+      <div><label>مبلغ السلفة</label><input type="text" inputmode="decimal" data-money="1" autocomplete="off" placeholder="0" id="a_amount"></div></div>
       <p class="warn" id="a_noemp" style="display:${branchEmployees(BRANCHES[0]).length?'none':'block'}">سجّل الموظفين الأول من تبويب «مرتبات الموظفين»، وبعدين ارجع هنا اختار الموظف من القائمة عشان السلفة تتربط بمرتبه تلقائيًا.</p>
       <p><button class="btn" id="a_save" ${branchEmployees(BRANCHES[0]).length?'':'disabled'} onclick="saveAdvance()">حفظ السلفة</button></p>
       <table><tr><th>التاريخ</th><th>الموظف</th><th>الفرع</th><th>المبلغ</th><th>الحالة</th><th></th></tr>
@@ -335,7 +377,7 @@ function render(){
       <div><label>النوع</label><select id="x_type" onchange="updateExpenseCats()"><option value="fixed">ثابت على فرع</option><option value="general">عام (مش على فرع)</option></select></div>
       <div><label>الفرع</label><select id="x_branch">${opts(BRANCHES)}</select></div>
       <div><label>البند</label><select id="x_category" onchange="updateSalaryWarn()">${FIXED_EXP_CATS.map(c=>`<option>${c}</option>`).join('')}</select></div>
-      <div><label>المبلغ</label><input type="number" id="x_amount"></div>
+      <div><label>المبلغ</label><input type="text" inputmode="decimal" data-money="1" autocomplete="off" placeholder="0" id="x_amount"></div>
       <div><label>اتدفع من</label><select id="x_channel">${channelOpts('cash')}</select></div></div>
       <p class="warn" id="x_salary_warn" style="display:none">⚠️ المرتبات بتتسجل وتتدفع من تبويب «مرتبات الموظفين» وبتتحمل مصروف على الفرع لوحدها. تسجيلها هنا يدويًا كمان هيحسبها مرتين.</p>
       <p><button class="btn" onclick="saveExpense()">حفظ</button></p></div>
@@ -344,7 +386,7 @@ function render(){
       <div class="row"><div><label>اسم الأصل</label><input id="as_name" placeholder="رفوف / تكييف / كاشير..."></div>
       <div><label>الفرع</label><select id="as_branch">${opts(BRANCHES)}</select></div>
       <div><label>تاريخ الشراء</label><input type="date" id="as_date" value="${today()}"></div>
-      <div><label>التكلفة</label><input type="number" id="as_cost"></div></div>
+      <div><label>التكلفة</label><input type="text" inputmode="decimal" data-money="1" autocomplete="off" placeholder="0" id="as_cost"></div></div>
       <p><button class="btn" onclick="saveAsset()">حفظ الأصل</button></p>
       <table><tr><th>الأصل</th><th>الفرع</th><th>تاريخ الشراء</th><th>التكلفة</th><th></th></tr>
       ${byKind('asset').slice().sort((a,b)=>String(b.data.date).localeCompare(String(a.data.date))).map(e=>`<tr><td>${esc(e.data.name)}</td><td>${esc(e.data.branch)}</td><td>${e.data.date||''}</td><td>${fmt(e.data.cost)}</td><td>${delBtn(e.id)}</td></tr>`).join('')||'<tr><td colspan="5">لسه مفيش أصول مسجلة</td></tr>'}</table>
@@ -353,8 +395,8 @@ function render(){
       <div class="card"><h3>تحويل قناة دفع لكاش (خصم التحويل مبلغ ثابت)</h3><div class="row">
       <div><label>التاريخ</label><input type="date" id="c_date" value="${today()}"></div>
       <div><label>من</label><select id="c_from">${channelOpts('visa')}</select></div>
-      <div><label>المبلغ المحول</label><input type="number" id="c_amount"></div>
-      <div><label>خصم التحويل (جنيه)</label><input type="number" id="c_ded" value="0"></div></div>
+      <div><label>المبلغ المحول</label><input type="text" inputmode="decimal" data-money="1" autocomplete="off" placeholder="0" id="c_amount"></div>
+      <div><label>خصم التحويل (جنيه)</label><input type="text" inputmode="decimal" data-money="1" autocomplete="off" id="c_ded" placeholder="0"></div></div>
       <p><button class="btn" onclick="saveConversion()">حفظ التحويل</button></p></div>
       <div class="card"><table><tr><th>التاريخ</th><th>النوع</th><th>الفرع</th><th>البند</th><th>المبلغ</th><th></th></tr>
       ${rows.map(e=>`<tr><td>${e.data.date}</td><td>${e.data.type==='fixed'?'ثابت':'عام'}</td><td>${e.data.type==='fixed'?esc(e.data.branch):'عام'}</td><td>${esc(expenseCategory(e))}${e.data.employee?'<br><span class="small">'+esc(e.data.employee)+'</span>':''}</td><td>${fmt(e.data.amount)}${e.data.payrollMonth?`<br><span class="small">صافي مدفوع ${fmt(e.data.cashAmount)} (أساسي ${fmt(e.data.baseSalary!=null?e.data.baseSalary:e.data.amount)} + أوفرتايم ${fmt(e.data.overtime)}) بعد خصم إداري ${fmt(e.data.adminDeduction)} ومشتريات ${fmt(e.data.purchasesDeduction)} وسلف ${fmt(e.data.advancesDeducted)}</span>`:''}</td><td>${e.data.payrollMonth?'<span class="small">من المرتبات</span>':delBtn(e.id)}</td></tr>`).join('')}</table></div>`;
@@ -365,7 +407,7 @@ function render(){
     m.innerHTML=`<div class="card"><h3>مسحوبات شريك</h3><div class="row">
       <div><label>التاريخ</label><input type="date" id="w_date" value="${today()}"></div>
       <div><label>اسم الشريك</label><input id="w_name"></div>
-      <div><label>المبلغ</label><input type="number" id="w_amount"></div>
+      <div><label>المبلغ</label><input type="text" inputmode="decimal" data-money="1" autocomplete="off" placeholder="0" id="w_amount"></div>
       <div><label>من</label><select id="w_channel">${channelOpts('cash')}</select></div></div>
       <p><button class="btn" onclick="saveWithdrawal()">حفظ</button></p></div>
       <div class="card"><table><tr><th>التاريخ</th><th>الشريك</th><th>المبلغ</th><th></th></tr>
@@ -481,7 +523,7 @@ function renderSalaries(m){
   m.innerHTML=`<div class="card"><h3>تسجيل موظف</h3><div class="row">
     <div><label>اسم الموظف</label><input id="e_name" placeholder="اسم الموظف"></div>
     <div><label>الفرع</label><select id="e_branch">${opts(BRANCHES)}</select></div>
-    <div><label>المرتب الأساسي الشهري</label><input type="number" id="e_salary"></div></div>
+    <div><label>المرتب الأساسي الشهري</label><input type="text" inputmode="decimal" data-money="1" autocomplete="off" placeholder="0" id="e_salary"></div></div>
     <p><button class="btn" onclick="saveEmployee()">حفظ الموظف</button></p>
     <table><tr><th>الموظف</th><th>الفرع</th><th>المرتب الأساسي</th><th></th></tr>
     ${emps.map(e=>`<tr><td>${esc(e.data.name)}</td><td>${esc(e.data.branch)}</td><td>${fmt(e.data.baseSalary)}</td>
@@ -493,9 +535,9 @@ function renderSalaries(m){
     <div><label>الدفع من</label><select id="pay_channel">${channelOpts('cash')}</select></div></div>
     <table><tr><th>اسم الموظف</th><th>المرتب الأساسي</th><th>أوفرتايم (+)</th><th>خصم إداري</th><th>مشتريات</th><th>سلف (تلقائي من اليوميات)</th><th>الصافي للقبض</th><th>الحالة</th><th></th></tr>
     ${rows.map(r=>`<tr><td>${esc(r.emp.data.name)}<br><span class="small">${esc(r.emp.data.branch)}</span></td><td>${fmt(r.base)}</td>
-      <td><input type="number" id="pd_overtime_${r.emp.id}" value="${r.overtime||''}" placeholder="0" ${r.paid?'disabled':''} onchange="savePayrollDeduction('${r.emp.id}')"></td>
-      <td><input type="number" id="pd_admin_${r.emp.id}" value="${r.admin||''}" placeholder="0" ${r.paid?'disabled':''} onchange="savePayrollDeduction('${r.emp.id}')"></td>
-      <td><input type="number" id="pd_purchases_${r.emp.id}" value="${r.purchases||''}" placeholder="0" ${r.paid?'disabled':''} onchange="savePayrollDeduction('${r.emp.id}')"></td>
+      <td><input type="text" inputmode="decimal" data-money="1" autocomplete="off" id="pd_overtime_${r.emp.id}" value="${r.overtime||''}" placeholder="0" ${r.paid?'disabled':''} onchange="savePayrollDeduction('${r.emp.id}')"></td>
+      <td><input type="text" inputmode="decimal" data-money="1" autocomplete="off" id="pd_admin_${r.emp.id}" value="${r.admin||''}" placeholder="0" ${r.paid?'disabled':''} onchange="savePayrollDeduction('${r.emp.id}')"></td>
+      <td><input type="text" inputmode="decimal" data-money="1" autocomplete="off" id="pd_purchases_${r.emp.id}" value="${r.purchases||''}" placeholder="0" ${r.paid?'disabled':''} onchange="savePayrollDeduction('${r.emp.id}')"></td>
       <td>${fmt(r.advTotal)}<br><span class="small">تلقائي</span></td>
       <td><b>${fmt(r.paid?r.paid.data.cashAmount:r.net)}</b>${r.carry?`<br><span class="small">هيترحل ${fmt(r.carry)} للشهر اللي بعده</span>`:''}</td>
       <td>${r.paid?`<span class="ok">اتدفع ${r.paid.data.date}</span>`:'لسه ما اتدفعش'}</td>
@@ -594,14 +636,14 @@ function renderSuppliers(m){
   const rows=byKind('shipment').slice().sort((a,b)=>b.data.date.localeCompare(a.data.date));
   m.innerHTML=`<div class="card"><h3>مورد جديد</h3><div class="row">
     <div><label>اسم المورد</label><input id="s_name"></div>
-    <div><label>المديونية الافتتاحية</label><input type="number" id="s_open" value="0"></div></div>
+    <div><label>المديونية الافتتاحية</label><input type="text" inputmode="decimal" data-money="1" autocomplete="off" id="s_open" placeholder="0"></div></div>
     <p><button class="btn" onclick="addSupplier()">إضافة مورد</button></p></div>
     <div class="card"><h3>البضاعة الواردة</h3>
     <p class="small">مش لازم توزع البضاعة الواردة على الفروع. سجل فاتورة المورد بقيمتها الإجمالية عشان المديونية وتكلفة البضاعة المباعة، وسيب الفرع فاضي لو مش متوزعة.</p>
     <div class="row"><div><label>التاريخ</label><input type="date" id="g_date" value="${today()}"></div>
       <div><label>المورد</label><select id="g_sup">${supplierOpts()}</select></div>
       <div><label>الفرع المستلم (اختياري)</label><select id="g_branch"><option value="">مش متوزعة على فرع</option>${opts(BRANCHES)}</select></div>
-      <div><label>قيمة البضاعة بالتكلفة</label><input type="number" id="g_value"></div>
+      <div><label>قيمة البضاعة بالتكلفة</label><input type="text" inputmode="decimal" data-money="1" autocomplete="off" placeholder="0" id="g_value"></div>
       <div><label>ملحوظة</label><input id="g_note"></div></div>
       <p><button class="btn" onclick="saveGoods()">حفظ البضاعة الواردة</button></p>
       <table><tr><th>التاريخ</th><th>المورد</th><th>الفرع</th><th>القيمة</th><th></th></tr>
@@ -609,14 +651,14 @@ function renderSuppliers(m){
     <div class="card"><h3>سداد لمورد (بتاريخ السداد الفعلي)</h3><div class="row">
     <div><label>تاريخ السداد</label><input type="date" id="p_date" value="${today()}"></div>
     <div><label>المورد</label><select id="p_sup">${supplierOpts()}</select></div>
-    <div><label>المبلغ</label><input type="number" id="p_amount"></div>
+    <div><label>المبلغ</label><input type="text" inputmode="decimal" data-money="1" autocomplete="off" placeholder="0" id="p_amount"></div>
     <div><label>من</label><select id="p_channel">${channelOpts('cash')}</select></div></div>
     <p><button class="btn" onclick="addPayment()">حفظ السداد</button></p></div>
     <div class="card"><h3>مرتجع لمورد</h3><div class="row">
     <div><label>التاريخ</label><input type="date" id="r_date" value="${today()}"></div>
     <div><label>المورد</label><select id="r_sup">${supplierOpts()}</select></div>
     <div><label>الفرع (اختياري)</label><select id="r_branch"><option value="">—</option>${opts(BRANCHES)}</select></div>
-    <div><label>القيمة</label><input type="number" id="r_value"></div></div>
+    <div><label>القيمة</label><input type="text" inputmode="decimal" data-money="1" autocomplete="off" placeholder="0" id="r_value"></div></div>
     <p><button class="btn" onclick="addReturn()">حفظ المرتجع</button></p></div>
     ${sups.map(s=>{
       const pays=byKind('payment').filter(e=>e.data.supplierId===s.id).sort((a,b)=>a.data.date.localeCompare(b.data.date));
@@ -762,6 +804,7 @@ function renderReports(m){
         ${missing>0?`<div class="warn">⚠️ ${st.br}: ناقص ${missing} يومية في الفترة دي</div>`:''}`;
     }).join('')}
     <p class="small">مصاريف عامة في الفترة: ${fmt(general)} · خصومات تحويل: ${fmt(convDed)}</p></div>
+  ${capitalCard()}
   <div class="card"><h3>الربحية من رصيد الاستوك</h3>${stockReport}</div>
   ${expCatCard}
   ${salaryCard}
@@ -781,14 +824,14 @@ function downloadPayments(){
 function renderSettings(m){
   const s=settings();
   m.innerHTML=`<div class="card"><h3>الأرصدة الافتتاحية (قابلة للتعديل في أي وقت)</h3>
-    <div class="row">${CHANNELS.map(([k,t])=>`<div><label>سيولة افتتاحية — ${t}</label><input type="number" id="op_${k}" value="${num(s.opening[k])}"></div>`).join('')}</div>
-    <div class="row">${BRANCHES.map(br=>`<div><label>بضاعة أول المدة بالتكلفة — ${br}</label><input type="number" id="og_${br}" value="${num((s.openingGoods||{})[br])}"></div>`).join('')}
+    <div class="row">${CHANNELS.map(([k,t])=>`<div><label>سيولة افتتاحية — ${t}</label><input type="text" inputmode="decimal" data-money="1" autocomplete="off" id="op_${k}" value="${num(s.opening[k])||''}" placeholder="0"></div>`).join('')}</div>
+    <div class="row">${BRANCHES.map(br=>`<div><label>بضاعة أول المدة بالتكلفة — ${br}</label><input type="text" inputmode="decimal" data-money="1" autocomplete="off" id="og_${br}" value="${num((s.openingGoods||{})[br])||''}" placeholder="0"></div>`).join('')}
     <div><label>تاريخ بداية التسجيل</label><input type="date" id="op_start" value="${s.startDate||''}"></div></div>
     <p><button class="btn" onclick="saveSettings()">حفظ الأرصدة الافتتاحية</button></p>
     <p class="small">مديونية كل مورد الافتتاحية بتتكتب عند إضافة المورد وتتعدل بعد كده من تبويب الموردين.</p></div>
   <div class="card"><h3>جرد آخر الشهر اليدوي بالتكلفة (اختياري)</h3><div class="row">
     <div><label>الشهر</label><input type="month" id="cl_month" value="${today().slice(0,7)}"></div>
-    ${BRANCHES.map(br=>`<div><label>${br}</label><input type="number" id="cl_${br}"></div>`).join('')}</div>
+    ${BRANCHES.map(br=>`<div><label>${br}</label><input type="text" inputmode="decimal" data-money="1" autocomplete="off" placeholder="0" id="cl_${br}"></div>`).join('')}</div>
     <p><button class="btn" onclick="saveClosing()">حفظ الجرد</button></p>
     <table><tr><th>الشهر</th>${BRANCHES.map(b=>`<th>${b}</th>`).join('')}<th></th></tr>
     ${byKind('closing').filter(e=>e.data.month).sort((a,b)=>b.data.month.localeCompare(a.data.month)).map(e=>`<tr><td>${e.data.month}</td>${BRANCHES.map(b=>`<td>${fmt(e.data[b])}</td>`).join('')}<td>${delBtn(e.id)}</td></tr>`).join('')}</table></div>

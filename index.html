@@ -362,8 +362,8 @@ function render(){
       ${byKind('advance').slice().sort((a,b)=>b.data.date.localeCompare(a.data.date)).map(e=>`<tr><td>${e.data.date}</td><td>${esc(e.data.employee)}</td><td>${esc(e.data.branch)}</td><td>${fmt(e.data.amount)}</td>
         <td>${e.data.settled?`<span class="ok">اتخصمت ${e.data.settledDate||''}</span>`:'<span class="err">لسه ما اتخصمتش</span>'}</td></tr>`).join('')||'<tr><td colspan="5">لسه مفيش سلف مسجلة</td></tr>'}</table>
       <p>إجمالي السلف اللي لسه ما اتخصمتش: <b>${fmt(advancesOutstanding().reduce((a,e)=>a+num(e.data.amount),0))}</b> جنيه</p></div>
-      <div class="card"><h3>اليوميات المسجلة</h3><table><tr><th>التاريخ</th><th>الفرع</th><th>مبيعات</th><th>كاش</th><th>فيزا</th><th>محفظة</th><th>إنستا باي</th><th>مصاريف</th><th></th></tr>
-      ${rows.map(e=>`<tr><td>${e.data.date}</td><td>${esc(e.data.branch)}</td><td>${fmt(e.data.sales)}</td><td>${fmt(e.data.cash)}</td><td>${fmt(e.data.visa)}</td><td>${fmt(e.data.wallet)}</td><td>${fmt(e.data.instapay)}</td><td>${fmt(dailyExpTotal(e))}${Object.keys(dailyExpCats(e)).length?`<br><span class="small">${Object.entries(dailyExpCats(e)).map(([k,v])=>esc(k)+' '+fmt(v)).join(' · ')}</span>`:''}</td><td><button class="btn gray" onclick="editDaily('${e.id}')">تعديل</button> ${delBtn(e.id)}</td></tr>`).join('')}</table></div>`;
+      <div class="card"><h3>اليوميات المسجلة</h3><table><tr><th>التاريخ</th><th>الفرع</th><th>مبيعات</th><th>كاش</th><th>فيزا</th><th>محفظة</th><th>إنستا باي</th><th>مصاريف</th><th>الفرق</th><th></th></tr>
+      ${rows.map(e=>`<tr><td>${e.data.date}</td><td>${esc(e.data.branch)}</td><td>${fmt(e.data.sales)}</td><td>${fmt(e.data.cash)}</td><td>${fmt(e.data.visa)}</td><td>${fmt(e.data.wallet)}</td><td>${fmt(e.data.instapay)}</td><td>${fmt(dailyExpTotal(e))}${Object.keys(dailyExpCats(e)).length?`<br><span class="small">${Object.entries(dailyExpCats(e)).map(([k,v])=>esc(k)+' '+fmt(v)).join(' · ')}</span>`:''}</td><td>${dailyDiffCell(e)}</td><td><button class="btn gray" onclick="editDaily('${e.id}')">تعديل</button> ${delBtn(e.id)}</td></tr>`).join('')}</table></div>`;
   }
   if(tab==='suppliers') renderSuppliers(m);
   if(tab==='goods') renderStock(m);
@@ -465,12 +465,20 @@ async function saveSnapshot(){
   if(existing) await dbUpdate(existing.id,pendingSnapshot); else await dbAdd('closing',pendingSnapshot);
   pendingSnapshot=null; alert('اتحفظ رصيد الاستوك'); render();
 }
+function signedFmt(v){ return (v>0?'+':'')+fmt(v); }
+function entryDailyDiff(e){ return CHANNELS.reduce((a,[k])=>a+num(e.data[k]),0)-num(e.data.sales); }
+function dailyDiffCell(e){
+  const diff=entryDailyDiff(e);
+  return Math.abs(diff)<0.01
+    ? '<span class="ok" dir="ltr">0</span>'
+    : `<span class="err" dir="ltr">${signedFmt(diff)}</span>`;
+}
 function dailyCheck(){
-  const sum=CHANNELS.reduce((a,[k])=>a+num($('d_'+k).value),0), sales=num($('d_sales').value);
-  $('d_check').innerHTML = Math.abs(sum-sales)<0.01
-    ? '<span class="ok">تمام: كاش+فيزا+محفظة+إنستا باي = إجمالي المبيعات</span>'
-    : `<span class="err">الفرق ${fmt(sales-sum)} جنيه — مجموع القنوات لازم يساوي إجمالي المبيعات</span>`;
-  return Math.abs(sum-sales)<0.01;
+  const sum=CHANNELS.reduce((a,[k])=>a+num($('d_'+k).value),0), sales=num($('d_sales').value), diff=sum-sales;
+  $('d_check').innerHTML = Math.abs(diff)<0.01
+    ? '<span class="ok">✓ مظبوط</span>'
+    : `<span class="err">الفرق <span dir="ltr">${signedFmt(diff)}</span> ${diff<0?'ناقص':'زيادة'}</span>`;
+  return diff;
 }
 function dailyExpSum(){
   const total=DAILY_EXP_CATS.reduce((a,c,i)=>a+num($('d_exp_'+i).value),0);
@@ -479,7 +487,7 @@ function dailyExpSum(){
 async function saveDaily(){
   if(!$('d_date').value){alert('اختار التاريخ');return;}
   if(num($('d_sales').value)<0){alert('المبيعات ما تبقاش بالسالب');return;}
-  if(!dailyCheck()){alert('راجع الأرقام: مجموع القنوات مش مساوي إجمالي المبيعات');return;}
+  dailyCheck(); // الفرق بيبان بس، العجز أو الزيادة ما يمنعوش الحفظ
   if(editingDailyId&&!byKind('daily').some(e=>e.id===editingDailyId)){alert('اليومية دي ما بقتش موجودة');editingDailyId=null;render();return;}
   if(byKind('daily').some(e=>e.id!==editingDailyId&&e.data.date===$('d_date').value&&e.data.branch===$('d_branch').value)
      &&!confirm('فيه يومية مسجلة أصلًا للفرع ده في التاريخ ده. متأكد إنك عاوز تضيف واحدة تانية؟'))return;

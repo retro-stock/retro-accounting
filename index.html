@@ -245,27 +245,6 @@ function supplierBalance(id){
   byKind('payment').filter(e=>e.data.supplierId===id).forEach(e=>b-=num(e.data.amount));
   return b;
 }
-function capital(){
-  const liq=liquidity(), snaps=snapshots(), latestSnap=snaps[snaps.length-1]||null;
-  const stock=latestSnap?num(latestSnap.data.totalValue):0;
-  const assets=byKind('asset').reduce((a,e)=>a+num(e.data.cost),0);
-  const debt=suppliers().reduce((a,s)=>a+supplierBalance(s.id),0);
-  return {liquidity:liq.total,channels:liq,stock,stockDate:latestSnap?latestSnap.data.date:'',hasStock:!!latestSnap,assets,debt,total:liq.total+stock+assets-debt};
-}
-function capitalCard(){
-  const c=capital();
-  return `<div class="card"><h3>رأس المال</h3>
-    <div class="grid">
-      <div class="stat">السيولة دلوقتي (كل القنوات)<b>${fmt(c.liquidity)}</b></div>
-      <div class="stat">قيمة البضاعة (آخر رصيد استوك${c.stockDate?' — '+c.stockDate:''})<b>${fmt(c.stock)}</b></div>
-      <div class="stat">إجمالي الأصول<b>${fmt(c.assets)}</b></div>
-      <div class="stat">مديونية الموردين المستحقة<b>− ${fmt(c.debt)}</b></div>
-      <div class="stat">رأس المال<b>${fmt(c.total)}</b></div>
-    </div>
-    <p class="small">رأس المال = السيولة + قيمة البضاعة + الأصول − مديونية الموردين. السيولة شاملة الأرصدة الافتتاحية وكل الحركات المسجلة: ${CHANNELS.map(([k,t])=>t+' '+fmt(c.channels[k])).join(' · ')} جنيه.</p>
-    ${c.hasStock?'':'<div class="warn">⚠️ لسه مفيش رصيد استوك مرفوع من تبويب «التحديث الأسبوعي للمخازن»، فقيمة البضاعة محسوبة صفر ورأس المال اللي ظاهر ده ناقص قيمة البضاعة.</div>'}
-  </div>`;
-}
 function inRange(d,from,to){ return (!from||d>=from)&&(!to||d<=to); }
 function advancesOutstanding(){ return byKind('advance').filter(e=>!e.data.settled); }
 function employees(){ return byKind('employee').filter(e=>e.data.active!==false); }
@@ -337,7 +316,6 @@ function render(){
       <div class="stat">إجمالي السيولة<b>${fmt(liq.total)}</b></div>
       <div class="stat">مديونية الموردين<b>${fmt(debt)}</b></div>
       <div class="stat">سلف موظفين لسه ما اتخصمتش<b>${fmt(advancesOutstanding().reduce((a,e)=>a+num(e.data.amount),0))}</b></div></div></div>
-      ${capitalCard()}
       <div class="card"><h3>مبيعات الشهر الحالي لكل فرع</h3><table><tr><th>الفرع</th><th>المبيعات</th><th>أيام مسجلة</th></tr>
       ${stats.map(s=>`<tr><td>${s.br}</td><td>${fmt(s.sales)}</td><td>${s.days}</td></tr>`).join('')}</table></div>`;
   }
@@ -804,7 +782,6 @@ function renderReports(m){
         ${missing>0?`<div class="warn">⚠️ ${st.br}: ناقص ${missing} يومية في الفترة دي</div>`:''}`;
     }).join('')}
     <p class="small">مصاريف عامة في الفترة: ${fmt(general)} · خصومات تحويل: ${fmt(convDed)}</p></div>
-  ${capitalCard()}
   <div class="card"><h3>الربحية من رصيد الاستوك</h3>${stockReport}</div>
   ${expCatCard}
   ${salaryCard}

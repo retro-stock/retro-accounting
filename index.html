@@ -53,7 +53,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}th,td{border-bottom:1px
 function $(id){return document.getElementById(id);}
 const BRANCHES=['الهرم','الحدائق 1','الحدائق 2'];
 const LOCATIONS=[...BRANCHES,'المخزن الرئيسي'];
-let pendingSnapshot=null, xlsxLoading=false;
+let pendingSnapshot=null, xlsxLoading=false, editingDailyId=null;
 const CHANNELS=[['cash','كاش'],['visa','فيزا'],['wallet','محفظة'],['instapay','إنستا باي']];
 const DAILY_EXP_CATS=['نثريات','مواصلات ونقل بضاعة','صيانة بسيطة','أكياس وتغليف','أدوات نظافة','ضيافة','إكراميات','أخرى'];
 const FIXED_EXP_CATS=['إيجار','مرتبات','عمولات','كهربا','نت وتليفون','مية','تأمينات','أخرى'];
@@ -319,7 +319,7 @@ function branchStats(from,to){
 const TABS=[['home','الرئيسية'],['daily','يومية فرع'],['suppliers','الموردين'],['goods','التحديث الأسبوعي للمخازن'],
  ['expenses','المصاريف'],['salaries','مرتبات الموظفين'],['withdrawals','مسحوبات الشركاء'],['reports','التقارير'],['settings','الإعدادات']];
 function buildNav(){
-  $('nav').innerHTML=TABS.map(([k,t])=>`<button class="${tab===k?'':'off'}" onclick="tab='${k}';buildNav();render()">${t}</button>`).join('');
+  $('nav').innerHTML=TABS.map(([k,t])=>`<button class="${tab===k?'':'off'}" onclick="editingDailyId=null;tab='${k}';buildNav();render()">${t}</button>`).join('');
 }
 function opts(list,sel){return list.map(x=>`<option ${x===sel?'selected':''}>${esc(x)}</option>`).join('');}
 function channelOpts(sel){return CHANNELS.map(([k,t])=>`<option value="${k}" ${k===sel?'selected':''}>${t}</option>`).join('');}
@@ -341,7 +341,7 @@ function render(){
   }
   if(tab==='daily'){
     const rows=byKind('daily').slice().sort((a,b)=>b.data.date.localeCompare(a.data.date));
-    m.innerHTML=`<div class="card"><h3>يومية فرع</h3><div class="row">
+    m.innerHTML=`<div class="card"><h3>${editingDailyId?'تعديل يومية':'يومية فرع'}</h3><div class="row">
       <div><label>التاريخ</label><input type="date" id="d_date" value="${today()}"></div>
       <div><label>الفرع</label><select id="d_branch">${opts(BRANCHES)}</select></div>
       <div><label>إجمالي المبيعات</label><input type="text" inputmode="decimal" data-money="1" autocomplete="off" placeholder="0" id="d_sales" oninput="dailyCheck()"></div></div>
@@ -349,7 +349,7 @@ function render(){
       <h4>مصاريف تشغيل اليوم (مصنفة)</h4>
       <div class="row">${DAILY_EXP_CATS.map((c,i)=>`<div><label>${c}</label><input type="text" inputmode="decimal" data-money="1" autocomplete="off" id="d_exp_${i}" placeholder="0" oninput="dailyExpSum()"></div>`).join('')}</div>
       <p>إجمالي مصاريف اليوم: <b id="d_exp_total">0</b> جنيه</p>
-      <p id="d_check"></p><button class="btn" onclick="saveDaily()">حفظ اليومية</button></div>
+      <p id="d_check"></p><button class="btn" onclick="saveDaily()">${editingDailyId?'حفظ التعديل':'حفظ اليومية'}</button>${editingDailyId?' <button class="btn gray" onclick="cancelEditDaily()">إلغاء التعديل</button>':''}</div>
       <div class="card"><h3>سلفة موظف</h3>
       <p class="small">السلفة بتطلع كاش من الدرج وبتقلل السيولة، بس مش مصروف ومش بتقلل ربح الفرع. لما تدفع المرتب من تبويب «مرتبات الموظفين» السلف هتتخصم وتتقفل لوحدها.</p>
       <div class="row"><div><label>التاريخ</label><input type="date" id="a_date" value="${today()}"></div>
@@ -364,7 +364,7 @@ function render(){
         <td>${e.data.settled?'':`<button class="btn amber" onclick="settleAdvance('${e.id}')">اتخصمت من المرتب</button>`} ${delBtn(e.id)}</td></tr>`).join('')||'<tr><td colspan="6">لسه مفيش سلف مسجلة</td></tr>'}</table>
       <p>إجمالي السلف اللي لسه ما اتخصمتش: <b>${fmt(advancesOutstanding().reduce((a,e)=>a+num(e.data.amount),0))}</b> جنيه</p></div>
       <div class="card"><h3>اليوميات المسجلة</h3><table><tr><th>التاريخ</th><th>الفرع</th><th>مبيعات</th><th>كاش</th><th>فيزا</th><th>محفظة</th><th>إنستا باي</th><th>مصاريف</th><th></th></tr>
-      ${rows.map(e=>`<tr><td>${e.data.date}</td><td>${esc(e.data.branch)}</td><td>${fmt(e.data.sales)}</td><td>${fmt(e.data.cash)}</td><td>${fmt(e.data.visa)}</td><td>${fmt(e.data.wallet)}</td><td>${fmt(e.data.instapay)}</td><td>${fmt(dailyExpTotal(e))}${Object.keys(dailyExpCats(e)).length?`<br><span class="small">${Object.entries(dailyExpCats(e)).map(([k,v])=>esc(k)+' '+fmt(v)).join(' · ')}</span>`:''}</td><td>${delBtn(e.id)}</td></tr>`).join('')}</table></div>`;
+      ${rows.map(e=>`<tr><td>${e.data.date}</td><td>${esc(e.data.branch)}</td><td>${fmt(e.data.sales)}</td><td>${fmt(e.data.cash)}</td><td>${fmt(e.data.visa)}</td><td>${fmt(e.data.wallet)}</td><td>${fmt(e.data.instapay)}</td><td>${fmt(dailyExpTotal(e))}${Object.keys(dailyExpCats(e)).length?`<br><span class="small">${Object.entries(dailyExpCats(e)).map(([k,v])=>esc(k)+' '+fmt(v)).join(' · ')}</span>`:''}</td><td><button class="btn gray" onclick="editDaily('${e.id}')">تعديل</button> ${delBtn(e.id)}</td></tr>`).join('')}</table></div>`;
   }
   if(tab==='suppliers') renderSuppliers(m);
   if(tab==='goods') renderStock(m);
@@ -481,14 +481,32 @@ async function saveDaily(){
   if(!$('d_date').value){alert('اختار التاريخ');return;}
   if(num($('d_sales').value)<0){alert('المبيعات ما تبقاش بالسالب');return;}
   if(!dailyCheck()){alert('راجع الأرقام: مجموع القنوات مش مساوي إجمالي المبيعات');return;}
-  if(byKind('daily').some(e=>e.data.date===$('d_date').value&&e.data.branch===$('d_branch').value)
+  if(editingDailyId&&!byKind('daily').some(e=>e.id===editingDailyId)){alert('اليومية دي ما بقتش موجودة');editingDailyId=null;render();return;}
+  if(byKind('daily').some(e=>e.id!==editingDailyId&&e.data.date===$('d_date').value&&e.data.branch===$('d_branch').value)
      &&!confirm('فيه يومية مسجلة أصلًا للفرع ده في التاريخ ده. متأكد إنك عاوز تضيف واحدة تانية؟'))return;
   const expenseCats={}; DAILY_EXP_CATS.forEach((c,i)=>{const v=num($('d_exp_'+i).value); if(v)expenseCats[c]=v;});
   const data={date:$('d_date').value,branch:$('d_branch').value,sales:num($('d_sales').value),
     expenses:Object.values(expenseCats).reduce((a,v)=>a+v,0),expenseCats};
   CHANNELS.forEach(([k])=>data[k]=num($('d_'+k).value));
-  await dbAdd('daily',data); render();
+  if(editingDailyId){ await dbUpdate(editingDailyId,data); editingDailyId=null; }
+  else await dbAdd('daily',data);
+  render();
 }
+function editDaily(id){
+  const e=byKind('daily').find(x=>x.id===id); if(!e)return;
+  editingDailyId=id; render();
+  $('d_date').value=e.data.date||today();
+  $('d_branch').value=e.data.branch;
+  $('d_sales').value=num(e.data.sales)||'';
+  CHANNELS.forEach(([k])=>$('d_'+k).value=num(e.data[k])||'');
+  const cats=dailyExpCats(e);
+  DAILY_EXP_CATS.forEach((c,i)=>$('d_exp_'+i).value=num(cats[c])||'');
+  const oldLump=num(cats['غير مصنفة (يومية قديمة)']);
+  if(oldLump){ const i=DAILY_EXP_CATS.indexOf('أخرى'); $('d_exp_'+i).value=(num($('d_exp_'+i).value)+oldLump)||''; }
+  dailyCheck(); dailyExpSum();
+  window.scrollTo(0,0);
+}
+function cancelEditDaily(){ editingDailyId=null; render(); }
 async function saveAdvance(){
   if(!$('a_date').value){alert('اختار التاريخ');return;}
   const emp=employees().find(e=>e.id===$('a_employee').value);

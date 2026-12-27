@@ -149,27 +149,47 @@ function parseStockRows(rows){
 }
 
 // ---------- storage layer (Supabase or local demo) ----------
+// قيد acc_entries_kind_check في قاعدة البيانات بيقبل أنواع محددة بس،
+// فالأنواع الجديدة بتتخزن kind='settings' و data.type=النوع الأصلي،
+// وبتتفك عند التحميل عشان باقي الكود يشوف النوع الأصلي زي ما هو.
+const MAPPED_KINDS=['advance','employee','asset','payroll_deduction'];
+function encodeEntry(kind,data){
+  return MAPPED_KINDS.includes(kind)
+    ? {kind:'settings',data:{...data,type:kind}}
+    : {kind,data};
+}
+function decodeEntry(row){
+  if(row&&row.kind==='settings'&&row.data&&MAPPED_KINDS.includes(row.data.type))
+    return {...row,kind:row.data.type};
+  return row;
+}
+function saveLocalEntries(){
+  localStorage.setItem('retro_acc_entries',JSON.stringify(entries.map(e=>({...e,...encodeEntry(e.kind,e.data)}))));
+}
 async function dbLoad(){
   if(sb){ const {data,error}=await sb.from('acc_entries').select('*').order('created_at');
-    if(error) throw error; entries=data||[]; }
-  else entries=JSON.parse(localStorage.getItem('retro_acc_entries')||'[]');
+    if(error) throw error; entries=(data||[]).map(decodeEntry); }
+  else entries=JSON.parse(localStorage.getItem('retro_acc_entries')||'[]').map(decodeEntry);
 }
 async function dbAdd(kind,data){
-  if(sb){ const {data:row,error}=await sb.from('acc_entries').insert({kind,data,created_by:me.id}).select().single();
-    if(error) throw error; entries.push(row); }
-  else { entries.push({id:crypto.randomUUID(),kind,data,created_at:new Date().toISOString()});
-    localStorage.setItem('retro_acc_entries',JSON.stringify(entries)); }
+  const enc=encodeEntry(kind,data);
+  if(sb){ const {data:row,error}=await sb.from('acc_entries').insert({kind:enc.kind,data:enc.data,created_by:me.id}).select().single();
+    if(error) throw error; entries.push(decodeEntry(row)); }
+  else { entries.push({id:crypto.randomUUID(),kind,data:enc.data,created_at:new Date().toISOString()});
+    saveLocalEntries(); }
 }
 async function dbUpdate(id,data){
-  if(sb){ const {error}=await sb.from('acc_entries').update({data,updated_at:new Date().toISOString()}).eq('id',id);
+  const e=entries.find(x=>x.id===id);
+  const enc=e?encodeEntry(e.kind,data):{data};
+  if(sb){ const {error}=await sb.from('acc_entries').update({data:enc.data,updated_at:new Date().toISOString()}).eq('id',id);
     if(error) throw error; }
-  const e=entries.find(x=>x.id===id); if(e)e.data=data;
-  if(!sb)localStorage.setItem('retro_acc_entries',JSON.stringify(entries));
+  if(e)e.data=enc.data;
+  if(!sb)saveLocalEntries();
 }
 async function dbDelete(id){
   if(sb){ const {error}=await sb.from('acc_entries').delete().eq('id',id); if(error)throw error; }
   entries=entries.filter(x=>x.id!==id);
-  if(!sb)localStorage.setItem('retro_acc_entries',JSON.stringify(entries));
+  if(!sb)saveLocalEntries();
 }
 
 // ---------- auth ----------

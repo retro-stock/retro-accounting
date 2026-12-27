@@ -55,6 +55,9 @@ const BRANCHES=['الهرم','الحدائق 1','الحدائق 2'];
 const LOCATIONS=[...BRANCHES,'المخزن الرئيسي'];
 let pendingSnapshot=null, xlsxLoading=false;
 const CHANNELS=[['cash','كاش'],['visa','فيزا'],['wallet','محفظة'],['instapay','إنستا باي']];
+const DAILY_EXP_CATS=['نثريات','مواصلات ونقل بضاعة','صيانة بسيطة','أكياس وتغليف','أدوات نظافة','ضيافة','إكراميات','أخرى'];
+const FIXED_EXP_CATS=['إيجار','مرتبات','عمولات','كهربا','نت وتليفون','مية','تأمينات','أخرى'];
+const GENERAL_EXP_CATS=['تسويق وإعلانات','أونلاين وشحن','محاسب ومحامي','تراخيص ورسوم','مصاريف إدارية','سفر وتنقلات إدارة','أخرى'];
 const CONFIGURED = !!(window.RETRO_CONFIG && RETRO_CONFIG.url && !RETRO_CONFIG.url.includes('YOUR_'));
 let sb=null, me=null, entries=[], tab='home', sbLoading=false;
 window.addEventListener('unhandledrejection',e=>alert('حصلت مشكلة: '+((e.reason&&e.reason.message)||e.reason||'غير معروفة')));
@@ -205,10 +208,11 @@ function liquidity(){
   const s=settings(), liq={...s.opening};
   CHANNELS.forEach(([k])=>liq[k]=num(liq[k]));
   byKind('daily').forEach(e=>CHANNELS.forEach(([k])=>liq[k]+=num(e.data[k])));
-  byKind('daily').forEach(e=>liq.cash-=num(e.data.expenses));
-  byKind('expense').forEach(e=>liq[e.data.channel||'cash']-=num(e.data.amount));
+  byKind('daily').forEach(e=>liq.cash-=dailyExpTotal(e));
+  byKind('expense').forEach(e=>liq[e.data.channel||'cash']-=num(e.data.cashAmount??e.data.amount)); // مرتب: المصروف بالأساسي، والكاش طالع بالصافي بس
   byKind('payment').forEach(e=>liq[e.data.channel||'cash']-=num(e.data.amount));
   byKind('withdrawal').forEach(e=>liq[e.data.channel||'cash']-=num(e.data.amount));
+  byKind('advance').forEach(e=>{if(!e.data.noCash)liq.cash-=num(e.data.amount);}); // سلفة موظف: كاش طالع، مش مصروف
   byKind('conversion').forEach(e=>{ liq[e.data.from]-=num(e.data.amount); liq.cash+=num(e.data.amount)-num(e.data.deduction); });
   liq.total=CHANNELS.reduce((a,[k])=>a+liq[k],0);
   return liq;
@@ -222,11 +226,49 @@ function supplierBalance(id){
   return b;
 }
 function inRange(d,from,to){ return (!from||d>=from)&&(!to||d<=to); }
+function advancesOutstanding(){ return byKind('advance').filter(e=>!e.data.settled); }
+function employees(){ return byKind('employee').filter(e=>e.data.active!==false); }
+function payrollExpense(empId,month){ return byKind('expense').find(e=>e.data.employeeId===empId&&e.data.payrollMonth===month); }
+function payrollDeduction(empId,month){ return byKind('payroll_deduction').find(e=>e.data.employeeId===empId&&e.data.month===month); }
+async function savePayrollDeduction(empId){
+  if(payrollExpense(empId,payrollMonth))return;
+  const overtime=num($('pd_overtime_'+empId).value), admin=num($('pd_admin_'+empId).value), purchases=num($('pd_purchases_'+empId).value);
+  const ex=payrollDeduction(empId,payrollMonth);
+  if(ex)await dbUpdate(ex.id,{...ex.data,overtime,admin,purchases});
+  else await dbAdd('payroll_deduction',{employeeId:empId,month:payrollMonth,overtime,admin,purchases});
+  render();
+}
+function monthAdvances(emp,month){ return advancesOutstanding().filter(e=>(e.data.employeeId?e.data.employeeId===emp.id:(e.data.employee===emp.data.name&&e.data.branch===emp.data.branch))&&String(e.data.date).slice(0,7)<=month)
+  .sort((a,b)=>a.data.date.localeCompare(b.data.date)); }
+function branchEmployees(branch){ return employees().filter(e=>e.data.branch===branch).sort((a,b)=>a.data.name.localeCompare(b.data.name)); }
+function advanceEmployeeOpts(branch){ const list=branchEmployees(branch);
+  return list.length?list.map(e=>`<option value="${e.id}">${esc(e.data.name)}</option>`).join(''):'<option value="">مفيش موظفين مسجلين في الفرع ده</option>'; }
+function updateAdvanceEmployees(){ const branch=$('a_branch').value, list=branchEmployees(branch);
+  $('a_employee').innerHTML=advanceEmployeeOpts(branch); $('a_employee').disabled=!list.length;
+  $('a_noemp').style.display=list.length?'none':'block'; $('a_save').disabled=!list.length; }
+function dailyExpCats(e){ // مصاريف يومية مصنفة؛ اليوميات القديمة برقم مجمع تفضل شغالة
+  if(e.data.expenseCats&&typeof e.data.expenseCats==='object'){
+    const out={}; Object.entries(e.data.expenseCats).forEach(([k,v])=>{if(num(v))out[k]=num(v);}); return out;
+  }
+  return num(e.data.expenses)?{'غير مصنفة (يومية قديمة)':num(e.data.expenses)}:{};
+}
+function dailyExpTotal(e){ return Object.values(dailyExpCats(e)).reduce((a,v)=>a+num(v),0); }
+function expenseCategory(e){ return e.data.payrollMonth?'مرتبات':(e.data.category||e.data.name||'أخرى'); }
+function updateExpenseCats(){
+  const type=$('x_type').value, cats=type==='fixed'?FIXED_EXP_CATS:GENERAL_EXP_CATS;
+  $('x_category').innerHTML=cats.map(c=>`<option>${c}</option>`).join('');
+  $('x_branch').disabled=type!=='fixed';
+  updateSalaryWarn();
+}
+function updateSalaryWarn(){
+  const warn=$('x_salary_warn'); if(!warn)return;
+  warn.style.display=($('x_type').value==='fixed'&&$('x_category').value==='مرتبات')?'block':'none';
+}
 function branchStats(from,to){
   return BRANCHES.map(br=>{
     const dailies=byKind('daily').filter(e=>e.data.branch===br&&inRange(e.data.date,from,to));
     const sales=dailies.reduce((a,e)=>a+num(e.data.sales),0);
-    const dailyExp=dailies.reduce((a,e)=>a+num(e.data.expenses),0);
+    const dailyExp=dailies.reduce((a,e)=>a+dailyExpTotal(e),0);
     const fixed=byKind('expense').filter(e=>e.data.type==='fixed'&&e.data.branch===br&&inRange(e.data.date,from,to))
       .reduce((a,e)=>a+num(e.data.amount),0);
     return {br,sales,dailyExp,fixed,days:dailies.length};
@@ -235,7 +277,7 @@ function branchStats(from,to){
 
 // ---------- UI ----------
 const TABS=[['home','الرئيسية'],['daily','يومية فرع'],['suppliers','الموردين'],['goods','التحديث الأسبوعي للمخازن'],
- ['expenses','المصاريف'],['withdrawals','مسحوبات الشركاء'],['reports','التقارير'],['settings','الإعدادات']];
+ ['expenses','المصاريف'],['salaries','مرتبات الموظفين'],['withdrawals','مسحوبات الشركاء'],['reports','التقارير'],['settings','الإعدادات']];
 function buildNav(){
   $('nav').innerHTML=TABS.map(([k,t])=>`<button class="${tab===k?'':'off'}" onclick="tab='${k}';buildNav();render()">${t}</button>`).join('');
 }
@@ -252,7 +294,8 @@ function render(){
     m.innerHTML=`<div class="card"><h3>السيولة دلوقتي</h3><div class="grid">
       ${CHANNELS.map(([k,t])=>`<div class="stat">${t}<b>${fmt(liq[k])}</b></div>`).join('')}
       <div class="stat">إجمالي السيولة<b>${fmt(liq.total)}</b></div>
-      <div class="stat">مديونية الموردين<b>${fmt(debt)}</b></div></div></div>
+      <div class="stat">مديونية الموردين<b>${fmt(debt)}</b></div>
+      <div class="stat">سلف موظفين لسه ما اتخصمتش<b>${fmt(advancesOutstanding().reduce((a,e)=>a+num(e.data.amount),0))}</b></div></div></div>
       <div class="card"><h3>مبيعات الشهر الحالي لكل فرع</h3><table><tr><th>الفرع</th><th>المبيعات</th><th>أيام مسجلة</th></tr>
       ${stats.map(s=>`<tr><td>${s.br}</td><td>${fmt(s.sales)}</td><td>${s.days}</td></tr>`).join('')}</table></div>`;
   }
@@ -262,11 +305,26 @@ function render(){
       <div><label>التاريخ</label><input type="date" id="d_date" value="${today()}"></div>
       <div><label>الفرع</label><select id="d_branch">${opts(BRANCHES)}</select></div>
       <div><label>إجمالي المبيعات</label><input type="number" id="d_sales" oninput="dailyCheck()"></div></div>
-      <div class="row">${CHANNELS.map(([k,t])=>`<div><label>${t}</label><input type="number" id="d_${k}" value="0" oninput="dailyCheck()"></div>`).join('')}
-      <div><label>مصاريف اليوم</label><input type="number" id="d_exp" value="0"></div></div>
+      <div class="row">${CHANNELS.map(([k,t])=>`<div><label>${t}</label><input type="number" id="d_${k}" value="0" oninput="dailyCheck()"></div>`).join('')}</div>
+      <h4>مصاريف تشغيل اليوم (مصنفة)</h4>
+      <div class="row">${DAILY_EXP_CATS.map((c,i)=>`<div><label>${c}</label><input type="number" id="d_exp_${i}" value="0" oninput="dailyExpSum()"></div>`).join('')}</div>
+      <p>إجمالي مصاريف اليوم: <b id="d_exp_total">0</b> جنيه</p>
       <p id="d_check"></p><button class="btn" onclick="saveDaily()">حفظ اليومية</button></div>
+      <div class="card"><h3>سلفة موظف</h3>
+      <p class="small">السلفة بتطلع كاش من الدرج وبتقلل السيولة، بس مش مصروف ومش بتقلل ربح الفرع. لما تدفع المرتب من تبويب «مرتبات الموظفين» السلف هتتخصم وتتقفل لوحدها.</p>
+      <div class="row"><div><label>التاريخ</label><input type="date" id="a_date" value="${today()}"></div>
+      <div><label>الفرع</label><select id="a_branch" onchange="updateAdvanceEmployees()">${opts(BRANCHES)}</select></div>
+      <div><label>اسم الموظف</label><select id="a_employee" ${branchEmployees(BRANCHES[0]).length?'':'disabled'}>${advanceEmployeeOpts(BRANCHES[0])}</select></div>
+      <div><label>مبلغ السلفة</label><input type="number" id="a_amount"></div></div>
+      <p class="warn" id="a_noemp" style="display:${branchEmployees(BRANCHES[0]).length?'none':'block'}">سجّل الموظفين الأول من تبويب «مرتبات الموظفين»، وبعدين ارجع هنا اختار الموظف من القائمة عشان السلفة تتربط بمرتبه تلقائيًا.</p>
+      <p><button class="btn" id="a_save" ${branchEmployees(BRANCHES[0]).length?'':'disabled'} onclick="saveAdvance()">حفظ السلفة</button></p>
+      <table><tr><th>التاريخ</th><th>الموظف</th><th>الفرع</th><th>المبلغ</th><th>الحالة</th><th></th></tr>
+      ${byKind('advance').slice().sort((a,b)=>b.data.date.localeCompare(a.data.date)).map(e=>`<tr><td>${e.data.date}</td><td>${esc(e.data.employee)}</td><td>${esc(e.data.branch)}</td><td>${fmt(e.data.amount)}</td>
+        <td>${e.data.settled?`<span class="ok">اتخصمت ${e.data.settledDate||''}</span>`:'<span class="err">لسه ما اتخصمتش</span>'}</td>
+        <td>${e.data.settled?'':`<button class="btn amber" onclick="settleAdvance('${e.id}')">اتخصمت من المرتب</button>`} ${delBtn(e.id)}</td></tr>`).join('')||'<tr><td colspan="6">لسه مفيش سلف مسجلة</td></tr>'}</table>
+      <p>إجمالي السلف اللي لسه ما اتخصمتش: <b>${fmt(advancesOutstanding().reduce((a,e)=>a+num(e.data.amount),0))}</b> جنيه</p></div>
       <div class="card"><h3>اليوميات المسجلة</h3><table><tr><th>التاريخ</th><th>الفرع</th><th>مبيعات</th><th>كاش</th><th>فيزا</th><th>محفظة</th><th>إنستا باي</th><th>مصاريف</th><th></th></tr>
-      ${rows.map(e=>`<tr><td>${e.data.date}</td><td>${esc(e.data.branch)}</td><td>${fmt(e.data.sales)}</td><td>${fmt(e.data.cash)}</td><td>${fmt(e.data.visa)}</td><td>${fmt(e.data.wallet)}</td><td>${fmt(e.data.instapay)}</td><td>${fmt(e.data.expenses)}</td><td>${delBtn(e.id)}</td></tr>`).join('')}</table></div>`;
+      ${rows.map(e=>`<tr><td>${e.data.date}</td><td>${esc(e.data.branch)}</td><td>${fmt(e.data.sales)}</td><td>${fmt(e.data.cash)}</td><td>${fmt(e.data.visa)}</td><td>${fmt(e.data.wallet)}</td><td>${fmt(e.data.instapay)}</td><td>${fmt(dailyExpTotal(e))}${Object.keys(dailyExpCats(e)).length?`<br><span class="small">${Object.entries(dailyExpCats(e)).map(([k,v])=>esc(k)+' '+fmt(v)).join(' · ')}</span>`:''}</td><td>${delBtn(e.id)}</td></tr>`).join('')}</table></div>`;
   }
   if(tab==='suppliers') renderSuppliers(m);
   if(tab==='goods') renderStock(m);
@@ -274,12 +332,24 @@ function render(){
     const rows=byKind('expense').slice().sort((a,b)=>b.data.date.localeCompare(a.data.date));
     m.innerHTML=`<div class="card"><h3>مصروف ثابت / عام</h3><div class="row">
       <div><label>التاريخ</label><input type="date" id="x_date" value="${today()}"></div>
-      <div><label>النوع</label><select id="x_type"><option value="fixed">ثابت على فرع</option><option value="general">عام (مش على فرع)</option></select></div>
+      <div><label>النوع</label><select id="x_type" onchange="updateExpenseCats()"><option value="fixed">ثابت على فرع</option><option value="general">عام (مش على فرع)</option></select></div>
       <div><label>الفرع</label><select id="x_branch">${opts(BRANCHES)}</select></div>
-      <div><label>البند</label><input id="x_name" placeholder="إيجار / مرتبات / كهربا..."></div>
+      <div><label>البند</label><select id="x_category" onchange="updateSalaryWarn()">${FIXED_EXP_CATS.map(c=>`<option>${c}</option>`).join('')}</select></div>
       <div><label>المبلغ</label><input type="number" id="x_amount"></div>
       <div><label>اتدفع من</label><select id="x_channel">${channelOpts('cash')}</select></div></div>
+      <p class="warn" id="x_salary_warn" style="display:none">⚠️ المرتبات بتتسجل وتتدفع من تبويب «مرتبات الموظفين» وبتتحمل مصروف على الفرع لوحدها. تسجيلها هنا يدويًا كمان هيحسبها مرتين.</p>
       <p><button class="btn" onclick="saveExpense()">حفظ</button></p></div>
+      <div class="card"><h3>الأصول</h3>
+      <p class="small">سجل تجهيزات كل فرع بالاسم والتاريخ والتكلفة بس، للمتابعة ومعرفة اللي عندك في كل فرع.</p>
+      <div class="row"><div><label>اسم الأصل</label><input id="as_name" placeholder="رفوف / تكييف / كاشير..."></div>
+      <div><label>الفرع</label><select id="as_branch">${opts(BRANCHES)}</select></div>
+      <div><label>تاريخ الشراء</label><input type="date" id="as_date" value="${today()}"></div>
+      <div><label>التكلفة</label><input type="number" id="as_cost"></div></div>
+      <p><button class="btn" onclick="saveAsset()">حفظ الأصل</button></p>
+      <table><tr><th>الأصل</th><th>الفرع</th><th>تاريخ الشراء</th><th>التكلفة</th><th></th></tr>
+      ${byKind('asset').slice().sort((a,b)=>String(b.data.date).localeCompare(String(a.data.date))).map(e=>`<tr><td>${esc(e.data.name)}</td><td>${esc(e.data.branch)}</td><td>${e.data.date||''}</td><td>${fmt(e.data.cost)}</td><td>${delBtn(e.id)}</td></tr>`).join('')||'<tr><td colspan="5">لسه مفيش أصول مسجلة</td></tr>'}</table>
+      <p class="small">إجمالي الأصول: <b>${fmt(byKind('asset').reduce((a,e)=>a+num(e.data.cost),0))}</b> جنيه
+      ${BRANCHES.map(br=>'· '+br+': '+fmt(byKind('asset').filter(e=>e.data.branch===br).reduce((a,e)=>a+num(e.data.cost),0))).join(' ')}</p></div>
       <div class="card"><h3>تحويل قناة دفع لكاش (خصم التحويل مبلغ ثابت)</h3><div class="row">
       <div><label>التاريخ</label><input type="date" id="c_date" value="${today()}"></div>
       <div><label>من</label><select id="c_from">${channelOpts('visa')}</select></div>
@@ -287,8 +357,9 @@ function render(){
       <div><label>خصم التحويل (جنيه)</label><input type="number" id="c_ded" value="0"></div></div>
       <p><button class="btn" onclick="saveConversion()">حفظ التحويل</button></p></div>
       <div class="card"><table><tr><th>التاريخ</th><th>النوع</th><th>الفرع</th><th>البند</th><th>المبلغ</th><th></th></tr>
-      ${rows.map(e=>`<tr><td>${e.data.date}</td><td>${e.data.type==='fixed'?'ثابت':'عام'}</td><td>${e.data.type==='fixed'?esc(e.data.branch):'عام'}</td><td>${esc(e.data.name)}</td><td>${fmt(e.data.amount)}</td><td>${delBtn(e.id)}</td></tr>`).join('')}</table></div>`;
+      ${rows.map(e=>`<tr><td>${e.data.date}</td><td>${e.data.type==='fixed'?'ثابت':'عام'}</td><td>${e.data.type==='fixed'?esc(e.data.branch):'عام'}</td><td>${esc(expenseCategory(e))}${e.data.employee?'<br><span class="small">'+esc(e.data.employee)+'</span>':''}</td><td>${fmt(e.data.amount)}${e.data.payrollMonth?`<br><span class="small">صافي مدفوع ${fmt(e.data.cashAmount)} (أساسي ${fmt(e.data.baseSalary!=null?e.data.baseSalary:e.data.amount)} + أوفرتايم ${fmt(e.data.overtime)}) بعد خصم إداري ${fmt(e.data.adminDeduction)} ومشتريات ${fmt(e.data.purchasesDeduction)} وسلف ${fmt(e.data.advancesDeducted)}</span>`:''}</td><td>${e.data.payrollMonth?'<span class="small">من المرتبات</span>':delBtn(e.id)}</td></tr>`).join('')}</table></div>`;
   }
+  if(tab==='salaries') renderSalaries(m);
   if(tab==='withdrawals'){
     const rows=byKind('withdrawal').slice().sort((a,b)=>b.data.date.localeCompare(a.data.date));
     m.innerHTML=`<div class="card"><h3>مسحوبات شريك</h3><div class="row">
@@ -362,21 +433,156 @@ function dailyCheck(){
     : `<span class="err">الفرق ${fmt(sales-sum)} جنيه — مجموع القنوات لازم يساوي إجمالي المبيعات</span>`;
   return Math.abs(sum-sales)<0.01;
 }
+function dailyExpSum(){
+  const total=DAILY_EXP_CATS.reduce((a,c,i)=>a+num($('d_exp_'+i).value),0);
+  $('d_exp_total').textContent=fmt(total); return total;
+}
 async function saveDaily(){
   if(!$('d_date').value){alert('اختار التاريخ');return;}
   if(num($('d_sales').value)<0){alert('المبيعات ما تبقاش بالسالب');return;}
   if(!dailyCheck()){alert('راجع الأرقام: مجموع القنوات مش مساوي إجمالي المبيعات');return;}
   if(byKind('daily').some(e=>e.data.date===$('d_date').value&&e.data.branch===$('d_branch').value)
      &&!confirm('فيه يومية مسجلة أصلًا للفرع ده في التاريخ ده. متأكد إنك عاوز تضيف واحدة تانية؟'))return;
-  const data={date:$('d_date').value,branch:$('d_branch').value,sales:num($('d_sales').value),expenses:num($('d_exp').value)};
+  const expenseCats={}; DAILY_EXP_CATS.forEach((c,i)=>{const v=num($('d_exp_'+i).value); if(v)expenseCats[c]=v;});
+  const data={date:$('d_date').value,branch:$('d_branch').value,sales:num($('d_sales').value),
+    expenses:Object.values(expenseCats).reduce((a,v)=>a+v,0),expenseCats};
   CHANNELS.forEach(([k])=>data[k]=num($('d_'+k).value));
   await dbAdd('daily',data); render();
 }
+async function saveAdvance(){
+  if(!$('a_date').value){alert('اختار التاريخ');return;}
+  const emp=employees().find(e=>e.id===$('a_employee').value);
+  if(!emp){alert('سجّل الموظف الأول من تبويب «مرتبات الموظفين» وبعدين اختاره من القائمة');return;}
+  if(emp.data.branch!==$('a_branch').value){alert('الموظف ده مش مسجل في الفرع المختار');return;}
+  if(num($('a_amount').value)<=0){alert('اكتب مبلغ السلفة');return;}
+  await dbAdd('advance',{date:$('a_date').value,branch:emp.data.branch,employeeId:emp.id,employee:emp.data.name,amount:num($('a_amount').value),settled:false});
+  render();
+}
+async function settleAdvance(id){
+  const e=byKind('advance').find(x=>x.id===id); if(!e)return;
+  if(!confirm('السلفة دي اتخصمت فعلًا من مرتب '+e.data.employee+'؟'))return;
+  await dbUpdate(id,{...e.data,settled:true,settledDate:today()}); render();
+}
+
+let payrollMonth=today().slice(0,7);
+function renderSalaries(m){
+  const emps=employees().slice().sort((a,b)=>a.data.branch.localeCompare(b.data.branch)||a.data.name.localeCompare(b.data.name));
+  const rows=emps.map(emp=>{
+    const base=num(emp.data.baseSalary), advs=monthAdvances(emp,payrollMonth), paid=payrollExpense(emp.id,payrollMonth);
+    const advTotal=paid?num(paid.data.advancesDeducted):advs.reduce((a,e)=>a+num(e.data.amount),0);
+    const ded=payrollDeduction(emp.id,payrollMonth);
+    const overtime=paid?num(paid.data.overtime):num(ded&&ded.data.overtime);
+    const admin=paid?num(paid.data.adminDeduction):num(ded&&ded.data.admin);
+    const purchases=paid?num(paid.data.purchasesDeduction):num(ded&&ded.data.purchases);
+    const gross=base+overtime, totalDed=admin+purchases+advTotal, deducted=Math.min(gross,totalDed), net=gross-deducted;
+    return {emp,base,overtime,advTotal,admin,purchases,deducted,net,paid,carry:totalDed-deducted};
+  });
+  const totBase=rows.reduce((a,r)=>a+r.base,0), totOvertime=rows.reduce((a,r)=>a+r.overtime,0), totAdmin=rows.reduce((a,r)=>a+r.admin,0), totPurchases=rows.reduce((a,r)=>a+r.purchases,0), totAdv=rows.reduce((a,r)=>a+r.advTotal,0), totNet=rows.reduce((a,r)=>a+r.net,0);
+  m.innerHTML=`<div class="card"><h3>تسجيل موظف</h3><div class="row">
+    <div><label>اسم الموظف</label><input id="e_name" placeholder="اسم الموظف"></div>
+    <div><label>الفرع</label><select id="e_branch">${opts(BRANCHES)}</select></div>
+    <div><label>المرتب الأساسي الشهري</label><input type="number" id="e_salary"></div></div>
+    <p><button class="btn" onclick="saveEmployee()">حفظ الموظف</button></p>
+    <table><tr><th>الموظف</th><th>الفرع</th><th>المرتب الأساسي</th><th></th></tr>
+    ${emps.map(e=>`<tr><td>${esc(e.data.name)}</td><td>${esc(e.data.branch)}</td><td>${fmt(e.data.baseSalary)}</td>
+      <td><button class="btn gray" onclick="editEmployee('${e.id}')">تعديل</button> <button class="btn amber" onclick="deactivateEmployee('${e.id}')">إيقاف</button></td></tr>`).join('')||'<tr><td colspan="4">لسه مفيش موظفين مسجلين</td></tr>'}</table></div>
+  <div class="card"><h3>مرتبات شهر</h3>
+    <p class="small">الصافي = المرتب الأساسي + أوفرتايم − خصم إداري − مشتريات − سلف. الأوفرتايم بيتكتب يدويًا لكل موظف كل شهر وبيتزود على المرتب. خانة السلف بتتجمع تلقائيًا من سلف يوميات الفروع ومش بتتكتب هنا. الخصم الإداري والمشتريات بيقللوا صافي القبض بس، مش مصروف زيادة؛ المصروف اللي بيتحمل على الفرع هو الأساسي + الأوفرتايم، والكاش اللي بيطلع يوم القبض هو الصافي بس. لو الخصومات عدت الأساسي + الأوفرتايم، الصافي صفر والباقي بيترحل للشهر اللي بعده.</p>
+    <div class="row"><div><label>الشهر</label><input type="month" id="pay_month" value="${payrollMonth}" onchange="payrollMonth=this.value;render()"></div>
+    <div><label>تاريخ الدفع</label><input type="date" id="pay_date" value="${today()}"></div>
+    <div><label>الدفع من</label><select id="pay_channel">${channelOpts('cash')}</select></div></div>
+    <table><tr><th>اسم الموظف</th><th>المرتب الأساسي</th><th>أوفرتايم (+)</th><th>خصم إداري</th><th>مشتريات</th><th>سلف (تلقائي من اليوميات)</th><th>الصافي للقبض</th><th>الحالة</th><th></th></tr>
+    ${rows.map(r=>`<tr><td>${esc(r.emp.data.name)}<br><span class="small">${esc(r.emp.data.branch)}</span></td><td>${fmt(r.base)}</td>
+      <td><input type="number" id="pd_overtime_${r.emp.id}" value="${r.overtime||''}" placeholder="0" ${r.paid?'disabled':''} onchange="savePayrollDeduction('${r.emp.id}')"></td>
+      <td><input type="number" id="pd_admin_${r.emp.id}" value="${r.admin||''}" placeholder="0" ${r.paid?'disabled':''} onchange="savePayrollDeduction('${r.emp.id}')"></td>
+      <td><input type="number" id="pd_purchases_${r.emp.id}" value="${r.purchases||''}" placeholder="0" ${r.paid?'disabled':''} onchange="savePayrollDeduction('${r.emp.id}')"></td>
+      <td>${fmt(r.advTotal)}<br><span class="small">تلقائي</span></td>
+      <td><b>${fmt(r.paid?r.paid.data.cashAmount:r.net)}</b>${r.carry?`<br><span class="small">هيترحل ${fmt(r.carry)} للشهر اللي بعده</span>`:''}</td>
+      <td>${r.paid?`<span class="ok">اتدفع ${r.paid.data.date}</span>`:'لسه ما اتدفعش'}</td>
+      <td>${r.paid?`<button class="btn red" onclick="reversePayroll('${r.paid.id}')">إلغاء الدفع</button>`
+        :`<button class="btn" onclick="paySalary('${r.emp.id}')">دفع المرتب</button>`}</td></tr>`).join('')||'<tr><td colspan="9">سجل الموظفين الأول من فوق</td></tr>'}
+    <tr><td><b>الإجمالي</b></td><td><b>${fmt(totBase)}</b></td><td><b>${fmt(totOvertime)}</b></td><td><b>${fmt(totAdmin)}</b></td><td><b>${fmt(totPurchases)}</b></td><td><b>${fmt(totAdv)}</b></td><td><b>${fmt(totNet)}</b></td><td colspan="2"></td></tr></table></div>`;
+}
+async function saveEmployee(){
+  const name=$('e_name').value.trim();
+  if(!name){alert('اكتب اسم الموظف');return;}
+  if(num($('e_salary').value)<=0){alert('اكتب المرتب الأساسي');return;}
+  if(employees().some(e=>e.data.name===name&&e.data.branch===$('e_branch').value)){alert('الموظف ده مسجل أصلًا في الفرع ده');return;}
+  await dbAdd('employee',{name,branch:$('e_branch').value,baseSalary:num($('e_salary').value),active:true}); render();
+}
+async function editEmployee(id){
+  const e=byKind('employee').find(x=>x.id===id); if(!e)return;
+  const salary=prompt('المرتب الأساسي الشهري لـ '+e.data.name+' (جنيه):',num(e.data.baseSalary));
+  if(salary===null)return;
+  if(num(salary)<=0){alert('اكتب مرتب صحيح');return;}
+  await dbUpdate(id,{...e.data,baseSalary:num(salary)}); render();
+}
+async function deactivateEmployee(id){
+  const e=byKind('employee').find(x=>x.id===id); if(!e)return;
+  if(!confirm('إيقاف '+e.data.name+' من كشف المرتبات؟ السلف والمرتبات القديمة هتفضل زي ما هي.'))return;
+  await dbUpdate(id,{...e.data,active:false}); render();
+}
+async function paySalary(empId){
+  const emp=employees().find(e=>e.id===empId); if(!emp)return;
+  if(payrollExpense(empId,payrollMonth)){alert('مرتب '+emp.data.name+' عن شهر '+payrollMonth+' اتدفع أصلًا');return;}
+  const base=num(emp.data.baseSalary), advs=monthAdvances(emp,payrollMonth);
+  const advTotal=advs.reduce((a,e)=>a+num(e.data.amount),0);
+  const overtime=num($('pd_overtime_'+empId).value), admin=num($('pd_admin_'+empId).value), purchases=num($('pd_purchases_'+empId).value);
+  const dedEx=payrollDeduction(empId,payrollMonth);
+  if(dedEx)await dbUpdate(dedEx.id,{...dedEx.data,overtime,admin,purchases});
+  else await dbAdd('payroll_deduction',{employeeId:empId,month:payrollMonth,overtime,admin,purchases});
+  const gross=base+overtime, totalDed=admin+purchases+advTotal, deducted=Math.min(gross,totalDed), net=gross-deducted, carry=totalDed-deducted;
+  if(!confirm('دفع مرتب '+emp.data.name+' عن '+payrollMonth+'؟\nالأساسي '+fmt(base)+' + أوفرتايم '+fmt(overtime)+' − خصم إداري '+fmt(admin)+' − مشتريات '+fmt(purchases)+' − سلف '+fmt(advTotal)+' = صافي '+fmt(net)+(carry?'\nوهيترحل '+fmt(carry)+' للشهر اللي بعده':'')))return;
+  await dbAdd('expense',{date:$('pay_date').value,type:'fixed',branch:emp.data.branch,
+    name:'مرتبات — '+emp.data.name,category:'مرتبات',amount:gross,baseSalary:base,overtime,cashAmount:net,advancesDeducted:advTotal,
+    adminDeduction:admin,purchasesDeduction:purchases,carryForward:carry,
+    channel:$('pay_channel').value,employeeId:empId,employee:emp.data.name,payrollMonth});
+  if(carry>0){const d=new Date(payrollMonth+'-01T00:00:00');d.setMonth(d.getMonth()+1);
+    await dbAdd('advance',{date:d.toISOString().slice(0,10),branch:emp.data.branch,employee:emp.data.name,
+      amount:carry,settled:false,noCash:true,carryFromMonth:payrollMonth,employeeId:empId});}
+  let remaining=advTotal;
+  for(const adv of advs){
+    if(remaining<=0)break;
+    const amt=num(adv.data.amount);
+    if(amt<=remaining){
+      await dbUpdate(adv.id,{...adv.data,settled:true,settledDate:$('pay_date').value,payrollMonth,employeeId:empId});
+      remaining-=amt;
+    }else{
+      await dbUpdate(adv.id,{...adv.data,amount:amt-remaining});
+      await dbAdd('advance',{date:adv.data.date,branch:adv.data.branch,employee:adv.data.employee,
+        amount:remaining,settled:true,settledDate:$('pay_date').value,payrollMonth,employeeId:empId,noCash:true,splitFrom:adv.id});
+      remaining=0;
+    }
+  }
+  render();
+}
+async function reversePayroll(expenseId){
+  const exp=byKind('expense').find(e=>e.id===expenseId); if(!exp)return;
+  if(!confirm('إلغاء دفع مرتب '+exp.data.employee+' عن '+exp.data.payrollMonth+'؟ السلف اللي اتخصمت هترجع مفتوحة.'))return;
+  for(const adv of byKind('advance').filter(e=>e.data.employeeId===exp.data.employeeId&&e.data.carryFromMonth===exp.data.payrollMonth&&!e.data.settled)){
+    await dbDelete(adv.id);
+  }
+  for(const adv of byKind('advance').filter(e=>e.data.employeeId===exp.data.employeeId&&e.data.payrollMonth===exp.data.payrollMonth&&e.data.settled)){
+    const data={...adv.data,settled:false}; delete data.settledDate; delete data.payrollMonth;
+    await dbUpdate(adv.id,data);
+  }
+  await dbDelete(expenseId); render();
+}
+
 async function saveGoods(){ if(!$('g_sup').value){alert('ضيف مورد الأول من فوق في نفس الصفحة');return;}
   if(num($('g_value').value)<=0){alert('اكتب قيمة البضاعة');return;}
   await dbAdd('shipment',{date:$('g_date').value,supplierId:$('g_sup').value,branch:$('g_branch').value,value:num($('g_value').value),note:$('g_note').value}); render(); }
-async function saveExpense(){ if(num($('x_amount').value)<=0){alert('اكتب مبلغ المصروف');return;}
-  await dbAdd('expense',{date:$('x_date').value,type:$('x_type').value,branch:$('x_branch').value,name:$('x_name').value,amount:num($('x_amount').value),channel:$('x_channel').value}); render(); }
+async function saveExpense(){
+  if(num($('x_amount').value)<=0){alert('اكتب مبلغ المصروف');return;}
+  const type=$('x_type').value, category=$('x_category').value;
+  if(type==='fixed'&&category==='مرتبات'&&!confirm('المرتبات بتتسجل من تبويب «مرتبات الموظفين» وبتتحمل على الفرع لوحدها. لو سجلتها هنا كمان هتتحسب مرتين. متأكد إنك عاوز تسجلها يدويًا هنا؟'))return;
+  await dbAdd('expense',{date:$('x_date').value,type,branch:type==='fixed'?$('x_branch').value:'',category,name:category,amount:num($('x_amount').value),channel:$('x_channel').value}); render(); }
+async function saveAsset(){
+  const name=$('as_name').value.trim();
+  if(!name){alert('اكتب اسم الأصل');return;}
+  if(!$('as_date').value){alert('اختار تاريخ الشراء');return;}
+  if(num($('as_cost').value)<=0){alert('اكتب تكلفة الأصل');return;}
+  await dbAdd('asset',{name,branch:$('as_branch').value,date:$('as_date').value,cost:num($('as_cost').value)}); render(); }
 async function saveConversion(){ if(num($('c_amount').value)<=0){alert('اكتب المبلغ المحول');return;}
   await dbAdd('conversion',{date:$('c_date').value,from:$('c_from').value,amount:num($('c_amount').value),deduction:num($('c_ded').value)}); render(); }
 async function saveWithdrawal(){ if(!$('w_name').value.trim()){alert('اكتب اسم الشريك');return;}
@@ -500,6 +706,45 @@ function renderReports(m){
     ${LOCATIONS.map(l=>{const dp=num(closeSnap.data.branches?.[l]?.pieces)-num(openSnap.data.branches?.[l]?.pieces),dv=num(closeSnap.data.branches?.[l]?.value)-num(openSnap.data.branches?.[l]?.value);
       return `<tr><td>${l}</td><td>${dp>0?'+':''}${fmt(dp)}</td><td>${dv>0?'+':''}${fmt(dv)}</td></tr>`;}).join('')}</table>`;
   }
+  const advOut=advancesOutstanding();
+  const advByEmp={}; advOut.forEach(e=>{const k=e.data.employee+' — '+e.data.branch;advByEmp[k]=(advByEmp[k]||0)+num(e.data.amount);});
+  const payrolls=byKind('expense').filter(e=>e.data.payrollMonth&&inRange(e.data.date,from,to));
+  const salaryCard=`<div class="card"><h3>مرتبات الموظفين في الفترة</h3>
+    <p>إجمالي الأساسي + أوفرتايم (مصروف على الفروع): <b>${fmt(payrolls.reduce((a,e)=>a+num(e.data.amount),0))}</b> جنيه · أوفرتايم: <b>${fmt(payrolls.reduce((a,e)=>a+num(e.data.overtime),0))}</b> ·
+    خصم إداري: <b>${fmt(payrolls.reduce((a,e)=>a+num(e.data.adminDeduction),0))}</b> · مشتريات: <b>${fmt(payrolls.reduce((a,e)=>a+num(e.data.purchasesDeduction),0))}</b> · سلف اتخصمت: <b>${fmt(payrolls.reduce((a,e)=>a+num(e.data.advancesDeducted),0))}</b> ·
+    صافي اتدفع: <b>${fmt(payrolls.reduce((a,e)=>a+num(e.data.cashAmount),0))}</b></p>
+    <p class="small">${BRANCHES.map(br=>br+': أساسي + أوفرتايم '+fmt(payrolls.filter(e=>e.data.branch===br).reduce((a,e)=>a+num(e.data.amount),0))
+      +' · صافي '+fmt(payrolls.filter(e=>e.data.branch===br).reduce((a,e)=>a+num(e.data.cashAmount),0))).join(' &nbsp;|&nbsp; ')}</p>
+    <table><tr><th>الشهر</th><th>اسم الموظف</th><th>الفرع</th><th>المرتب الأساسي</th><th>أوفرتايم</th><th>خصم إداري</th><th>مشتريات</th><th>سلف</th><th>الصافي</th><th>تاريخ الدفع</th></tr>
+    ${payrolls.slice().sort((a,b)=>a.data.date.localeCompare(b.data.date)).map(e=>`<tr><td>${e.data.payrollMonth}</td><td>${esc(e.data.employee)}</td><td>${esc(e.data.branch)}</td>
+      <td>${fmt(e.data.baseSalary!=null?e.data.baseSalary:e.data.amount)}</td><td>${fmt(e.data.overtime)}</td><td>${fmt(e.data.adminDeduction)}</td><td>${fmt(e.data.purchasesDeduction)}</td><td>${fmt(e.data.advancesDeducted)}</td><td><b>${fmt(e.data.cashAmount)}</b></td><td>${e.data.date}</td></tr>`).join('')||'<tr><td colspan="10">مفيش مرتبات مدفوعة في الفترة دي</td></tr>'}</table></div>`;
+  const advCard=`<div class="card"><h3>سلف الموظفين اللي لسه ما اتخصمتش</h3>
+    <p>الإجمالي: <b>${fmt(advOut.reduce((a,e)=>a+num(e.data.amount),0))}</b> جنيه
+    ${BRANCHES.map(br=>'· '+br+': '+fmt(advOut.filter(e=>e.data.branch===br).reduce((a,e)=>a+num(e.data.amount),0))).join(' ')}</p>
+    <table><tr><th>الموظف — الفرع</th><th>المبلغ المستحق خصمه</th></tr>
+    ${Object.entries(advByEmp).sort((a,b)=>b[1]-a[1]).map(([k,v])=>`<tr><td>${esc(k)}</td><td>${fmt(v)}</td></tr>`).join('')||'<tr><td colspan="2">مفيش سلف مفتوحة</td></tr>'}</table>
+    <p class="small">السلف مش مصروف ومش داخلة في ربحية الفروع، هي كاش طالع هيتخصم من المرتبات.</p></div>`;
+  const expCatRows=[];
+  BRANCHES.forEach(br=>{
+    const brSales=stats.find(x=>x.br===br)?.sales||0, agg={};
+    byKind('daily').filter(e=>e.data.branch===br&&inRange(e.data.date,from,to))
+      .forEach(e=>Object.entries(dailyExpCats(e)).forEach(([k,v])=>agg['تشغيل يومية|'+k]=(agg['تشغيل يومية|'+k]||0)+num(v)));
+    byKind('expense').filter(e=>e.data.type==='fixed'&&e.data.branch===br&&inRange(e.data.date,from,to))
+      .forEach(e=>{const k='ثابتة|'+expenseCategory(e);agg[k]=(agg[k]||0)+num(e.data.amount);});
+    Object.entries(agg).sort((a,b)=>b[1]-a[1]).forEach(([k,v])=>{
+      const [type,cat]=k.split('|');
+      expCatRows.push({type,branch:br,cat,amount:v,pct:brSales?v/brSales*100:0});
+    });
+  });
+  const genAgg={};
+  byKind('expense').filter(e=>e.data.type==='general'&&inRange(e.data.date,from,to))
+    .forEach(e=>{const k=expenseCategory(e);genAgg[k]=(genAgg[k]||0)+num(e.data.amount);});
+  Object.entries(genAgg).sort((a,b)=>b[1]-a[1]).forEach(([cat,v])=>
+    expCatRows.push({type:'عامة',branch:'الشركة',cat,amount:v,pct:totalSales?v/totalSales*100:0}));
+  const expCatCard=`<div class="card"><h3>المصاريف بالتصنيف في الفترة</h3>
+    <p class="small">النسبة من مبيعات الفرع نفسه، والمصاريف العامة نسبتها من إجمالي مبيعات الشركة.</p>
+    <table><tr><th>النوع</th><th>الفرع</th><th>البند</th><th>المبلغ</th><th>% من المبيعات</th></tr>
+    ${expCatRows.map(r=>`<tr><td>${r.type}</td><td>${r.branch}</td><td>${esc(r.cat)}</td><td>${fmt(r.amount)}</td><td>${r.pct.toFixed(1)}%</td></tr>`).join('')||'<tr><td colspan="5">مفيش مصاريف مصنفة في الفترة دي</td></tr>'}</table></div>`;
   m.innerHTML=`<div class="card"><h3>فترة التقرير</h3><div class="row">
     <div><label>من</label><input type="date" id="rep_from" value="${from}"></div>
     <div><label>إلى</label><input type="date" id="rep_to" value="${to}"></div>
@@ -518,6 +763,9 @@ function renderReports(m){
     }).join('')}
     <p class="small">مصاريف عامة في الفترة: ${fmt(general)} · خصومات تحويل: ${fmt(convDed)}</p></div>
   <div class="card"><h3>الربحية من رصيد الاستوك</h3>${stockReport}</div>
+  ${expCatCard}
+  ${salaryCard}
+  ${advCard}
   <div class="card"><h3>السدادات اللي تمت فعلًا في الفترة</h3>
     <table><tr><th>تاريخ السداد</th><th>المورد</th><th>المبلغ</th><th>من</th></tr>
     ${pays.map(e=>`<tr><td>${e.data.date}</td><td>${esc(suppliers().find(s=>s.id===e.data.supplierId)?.name||'')}</td><td>${fmt(e.data.amount)}</td><td>${CHANNELS.find(c=>c[0]===e.data.channel)?.[1]||''}</td></tr>`).join('')||'<tr><td colspan="4">مفيش سدادات في الفترة دي</td></tr>'}</table>

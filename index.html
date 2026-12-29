@@ -300,6 +300,7 @@ function dailyExpCats(e){ // مصاريف يومية مصنفة؛ اليوميا
   return num(e.data.expenses)?{'غير مصنفة (يومية قديمة)':num(e.data.expenses)}:{};
 }
 function dailyExpTotal(e){ return Object.values(dailyExpCats(e)).reduce((a,v)=>a+num(v),0); }
+function dailyCatLabel(e,k){ return (k==='أخرى'&&e.data.expenseOtherNote)?'أخرى — '+e.data.expenseOtherNote:k; }
 function expenseCategory(e){ const c=e.data.payrollMonth?'مرتبات':(e.data.category||e.data.name||'أخرى'); return (c==='أخرى'&&e.data.note)?'أخرى — '+e.data.note:c; }
 function updateExpenseCats(){
   const type=$('x_type').value, cats=type==='fixed'?FIXED_EXP_CATS:GENERAL_EXP_CATS;
@@ -355,7 +356,7 @@ function render(){
       <div><label>إجمالي المبيعات</label><input type="text" inputmode="decimal" data-money="1" autocomplete="off" placeholder="0" id="d_sales" oninput="dailyCheck()"></div></div>
       <div class="row">${CHANNELS.map(([k,t])=>`<div><label>${t}</label><input type="text" inputmode="decimal" data-money="1" autocomplete="off" id="d_${k}" placeholder="0" oninput="dailyCheck()"></div>`).join('')}</div>
       <h4>مصاريف تشغيل اليوم (مصنفة)</h4>
-      <div class="row">${DAILY_EXP_CATS.map((c,i)=>`<div><label>${c}</label><input type="text" inputmode="decimal" data-money="1" autocomplete="off" id="d_exp_${i}" placeholder="0" oninput="dailyExpSum()"></div>`).join('')}</div>
+      <div class="row">${DAILY_EXP_CATS.map((c,i)=>`<div><label>${c}</label><input type="text" inputmode="decimal" data-money="1" autocomplete="off" id="d_exp_${i}" placeholder="0" oninput="dailyExpSum()">${c==='أخرى'?'<label>ملاحظات «أخرى» دي عبارة عن إيه؟</label><input id="d_exp_other_note" placeholder="اكتب البند ده عبارة عن إيه بالظبط">':''}</div>`).join('')}</div>
       <p>إجمالي مصاريف اليوم: <b id="d_exp_total">0</b> جنيه</p>
       ${editingDailyId&&editingDailyOrig?`<h4>سلفة موظف في اليومية دي — دوس على اسم الموظف</h4>
       <p>${branchEmployees(editingDailyOrig.branch).map(emp=>`<button type="button" class="btn gray" onclick="pickAdvanceEmployee('${emp.id}')">${esc(emp.data.name)}</button>`).join(' ')||'<span class="small">مفيش موظفين مسجلين في الفرع ده</span>'}</p>
@@ -375,7 +376,7 @@ function render(){
         <td>${e.data.settled?`<span class="ok">اتخصمت ${e.data.settledDate||''}</span>`:'<span class="err">لسه ما اتخصمتش</span>'}</td></tr>`).join('')||'<tr><td colspan="5">لسه مفيش سلف مسجلة</td></tr>'}</table>
       <p>إجمالي السلف اللي لسه ما اتخصمتش: <b>${fmt(advancesOutstanding().reduce((a,e)=>a+num(e.data.amount),0))}</b> جنيه</p></div>
       <div class="card"><h3>اليوميات المسجلة</h3><table><tr><th>التاريخ</th><th>الفرع</th><th>مبيعات</th><th>كاش</th><th>فيزا</th><th>محفظة</th><th>إنستا باي</th><th>مصاريف</th><th>الفرق</th><th></th></tr>
-      ${rows.map(e=>`<tr><td>${e.data.date}</td><td>${esc(e.data.branch)}</td><td>${fmt(e.data.sales)}</td><td>${fmt(e.data.cash)}</td><td>${fmt(e.data.visa)}</td><td>${fmt(e.data.wallet)}</td><td>${fmt(e.data.instapay)}</td><td>${fmt(dailyExpTotal(e))}${Object.keys(dailyExpCats(e)).length?`<br><span class="small">${Object.entries(dailyExpCats(e)).map(([k,v])=>esc(k)+' '+fmt(v)).join(' · ')}</span>`:''}</td><td>${dailyDiffCell(e)}</td><td><button class="btn gray" onclick="editDaily('${e.id}')">تعديل</button> ${delBtn(e.id)}</td></tr>`).join('')}</table></div>`;
+      ${rows.map(e=>`<tr><td>${e.data.date}</td><td>${esc(e.data.branch)}</td><td>${fmt(e.data.sales)}</td><td>${fmt(e.data.cash)}</td><td>${fmt(e.data.visa)}</td><td>${fmt(e.data.wallet)}</td><td>${fmt(e.data.instapay)}</td><td>${fmt(dailyExpTotal(e))}${Object.keys(dailyExpCats(e)).length?`<br><span class="small">${Object.entries(dailyExpCats(e)).map(([k,v])=>esc(dailyCatLabel(e,k))+' '+fmt(v)).join(' · ')}</span>`:''}</td><td>${dailyDiffCell(e)}</td><td><button class="btn gray" onclick="editDaily('${e.id}')">تعديل</button> ${delBtn(e.id)}</td></tr>`).join('')}</table></div>`;
   }
   if(tab==='suppliers') renderSuppliers(m);
   if(tab==='goods') renderStock(m);
@@ -506,7 +507,7 @@ async function saveDaily(){
      &&!confirm('فيه يومية مسجلة أصلًا للفرع ده في التاريخ ده. متأكد إنك عاوز تضيف واحدة تانية؟'))return;
   const expenseCats={}; DAILY_EXP_CATS.forEach((c,i)=>{const v=num($('d_exp_'+i).value); if(v)expenseCats[c]=v;});
   const data={date:$('d_date').value,branch:$('d_branch').value,sales:num($('d_sales').value),
-    expenses:Object.values(expenseCats).reduce((a,v)=>a+v,0),expenseCats};
+    expenses:Object.values(expenseCats).reduce((a,v)=>a+v,0),expenseCats,expenseOtherNote:expenseCats['أخرى']?$('d_exp_other_note').value.trim():''};
   CHANNELS.forEach(([k])=>data[k]=num($('d_'+k).value));
   if(editingDailyId){
     // اقبض مبلغ السلفة وآي ديهاتها قبل أي await، عشان مزامنة الخلفية
@@ -534,6 +535,7 @@ function editDaily(id){
   DAILY_EXP_CATS.forEach((c,i)=>$('d_exp_'+i).value=num(cats[c])||'');
   const oldLump=num(cats['غير مصنفة (يومية قديمة)']);
   if(oldLump){ const i=DAILY_EXP_CATS.indexOf('أخرى'); $('d_exp_'+i).value=(num($('d_exp_'+i).value)+oldLump)||''; }
+  $('d_exp_other_note').value=e.data.expenseOtherNote||'';
   dailyCheck(); dailyExpSum();
   window.scrollTo(0,0);
 }
@@ -811,7 +813,7 @@ function renderReports(m){
   BRANCHES.forEach(br=>{
     const brSales=stats.find(x=>x.br===br)?.sales||0, agg={};
     byKind('daily').filter(e=>e.data.branch===br&&inRange(e.data.date,from,to))
-      .forEach(e=>Object.entries(dailyExpCats(e)).forEach(([k,v])=>agg['تشغيل يومية|'+k]=(agg['تشغيل يومية|'+k]||0)+num(v)));
+      .forEach(e=>Object.entries(dailyExpCats(e)).forEach(([k,v])=>agg['تشغيل يومية|'+dailyCatLabel(e,k)]=(agg['تشغيل يومية|'+dailyCatLabel(e,k)]||0)+num(v)));
     byKind('expense').filter(e=>e.data.type==='fixed'&&e.data.branch===br&&inRange(e.data.date,from,to))
       .forEach(e=>{const k='ثابتة|'+expenseCategory(e);agg[k]=(agg[k]||0)+num(e.data.amount);});
     Object.entries(agg).sort((a,b)=>b[1]-a[1]).forEach(([k,v])=>{

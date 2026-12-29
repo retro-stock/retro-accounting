@@ -287,7 +287,9 @@ function updateAdvanceEmployees(){ const branch=$('a_branch').value, list=branch
   $('a_employee').innerHTML=advanceEmployeeOpts(branch); $('a_employee').disabled=!list.length;
   $('a_noemp').style.display=list.length?'none':'block'; $('a_save').disabled=!list.length; }
 function dailyAdvancesFor(empId,date,branch){ const emp=employees().find(e=>e.id===empId);
- return byKind('advance').filter(e=>!e.data.settled&&!e.data.noCash&&e.data.date===date&&e.data.branch===branch&&(e.data.employeeId?e.data.employeeId===empId:(emp&&e.data.employee===emp.data.name))); }
+ // المطابقة بالآي دي أو بالاسم (لو الموظف اتمسح واتسجل تاني الآي دي بيتغير)،
+ // ومن غير اشتراط الفرع عشان سلفة متسجلة بفرع مختلف ما تختفيش من التعديل
+ return byKind('advance').filter(e=>!e.data.settled&&!e.data.noCash&&e.data.date===date&&(e.data.employeeId===empId||(emp&&e.data.employee===emp.data.name))); }
 function pickAdvanceEmployee(empId){ editingAdvanceEmpId=empId; const emp=employees().find(e=>e.id===empId); if(!emp||!editingDailyOrig)return;
  const total=dailyAdvancesFor(empId,editingDailyOrig.date,editingDailyOrig.branch).reduce((a,e)=>a+num(e.data.amount),0);
  $('ea_box').style.display='block'; $('ea_name').textContent=emp.data.name; $('ea_amount').value=total||'0'; $('ea_amount').focus(); $('ea_amount').select(); }
@@ -506,11 +508,16 @@ async function saveDaily(){
   const data={date:$('d_date').value,branch:$('d_branch').value,sales:num($('d_sales').value),
     expenses:Object.values(expenseCats).reduce((a,v)=>a+v,0),expenseCats};
   CHANNELS.forEach(([k])=>data[k]=num($('d_'+k).value));
-  if(editingDailyId){ await dbUpdate(editingDailyId,data);
-    if(editingAdvanceEmpId&&editingDailyOrig){ const emp=employees().find(e=>e.id===editingAdvanceEmpId);
-      const amt=Math.max(0,num($('ea_amount')?$('ea_amount').value:0));
-      for(const adv of dailyAdvancesFor(editingAdvanceEmpId,editingDailyOrig.date,editingDailyOrig.branch)) await dbDelete(adv.id);
-      if(emp&&amt>0) await dbAdd('advance',{date:data.date,branch:data.branch,employeeId:emp.id,employee:emp.data.name,amount:amt,settled:false});
+  if(editingDailyId){
+    // اقبض مبلغ السلفة وآي ديهاتها قبل أي await، عشان مزامنة الخلفية
+    // لو عملت render أثناء الحفظ ما تمسحش الخانة وترجع المبلغ القديم
+    const advEmpId=editingAdvanceEmpId, advOrig=editingDailyOrig;
+    const advAmt=advEmpId?Math.max(0,num($('ea_amount')?$('ea_amount').value:0)):0;
+    const advIds=(advEmpId&&advOrig)?dailyAdvancesFor(advEmpId,advOrig.date,advOrig.branch).map(e=>e.id):[];
+    await dbUpdate(editingDailyId,data);
+    if(advEmpId&&advOrig){ const emp=employees().find(e=>e.id===advEmpId);
+      for(const id of advIds) await dbDelete(id);
+      if(emp&&advAmt>0) await dbAdd('advance',{date:data.date,branch:data.branch,employeeId:emp.id,employee:emp.data.name,amount:advAmt,settled:false});
     }
     editingDailyId=null; editingAdvanceEmpId=null; editingDailyOrig=null; }
   else await dbAdd('daily',data);

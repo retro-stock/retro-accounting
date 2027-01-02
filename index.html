@@ -278,8 +278,17 @@ async function savePayrollDeduction(empId){
   else await dbAdd('payroll_deduction',{employeeId:empId,month:payrollMonth,overtime,admin,purchases});
   render();
 }
-function monthAdvances(emp,month){ return advancesOutstanding().filter(e=>(e.data.employeeId?e.data.employeeId===emp.id:(e.data.employee===emp.data.name&&e.data.branch===emp.data.branch))&&String(e.data.date).slice(0,7)<=month)
+// السلف المفتوحة لحد تاريخ الدفع نفسه (شامل يوم الدفع) تتخصم من المرتب اللي بيتدفع،
+// حتى لو السلفة في شهر جديد والمرتب عن الشهر اللي قبله (مثال: سلفة 4 يناير تتخصم من مرتب ديسمبر اللي بيقبض 5 يناير).
+// السلفة اللي بعد تاريخ الدفع تفضل مفتوحة للمرتب اللي بعده.
+function advancesUntil(emp,payDate){ return advancesOutstanding().filter(e=>(e.data.employeeId?e.data.employeeId===emp.id:(e.data.employee===emp.data.name&&e.data.branch===emp.data.branch))&&String(e.data.date)<=payDate)
   .sort((a,b)=>a.data.date.localeCompare(b.data.date)); }
+// مصروف المرتب بيتحمل على شهر المرتب نفسه مش شهر الدفع، والكاش بيطلع يوم الدفع بالصافي
+function expenseInRange(e,from,to){
+  if(e.data.payrollMonth){ const m=e.data.payrollMonth;
+    return (!from||m>=String(from).slice(0,7))&&(!to||m<=String(to).slice(0,7)); }
+  return inRange(e.data.date,from,to);
+}
 function branchEmployees(branch){ return employees().filter(e=>e.data.branch===branch).sort((a,b)=>a.data.name.localeCompare(b.data.name)); }
 function advanceEmployeeOpts(branch){ const list=branchEmployees(branch);
   return list.length?list.map(e=>`<option value="${e.id}">${esc(e.data.name)}</option>`).join(''):'<option value="">مفيش موظفين مسجلين في الفرع ده</option>'; }
@@ -318,7 +327,7 @@ function branchStats(from,to){
     const dailies=byKind('daily').filter(e=>e.data.branch===br&&inRange(e.data.date,from,to));
     const sales=dailies.reduce((a,e)=>a+num(e.data.sales),0);
     const dailyExp=dailies.reduce((a,e)=>a+dailyExpTotal(e),0);
-    const fixed=byKind('expense').filter(e=>e.data.type==='fixed'&&e.data.branch===br&&inRange(e.data.date,from,to))
+    const fixed=byKind('expense').filter(e=>e.data.type==='fixed'&&e.data.branch===br&&expenseInRange(e,from,to))
       .reduce((a,e)=>a+num(e.data.amount),0);
     return {br,sales,dailyExp,fixed,days:dailies.length};
   });
@@ -549,11 +558,11 @@ async function saveAdvance(){
   await dbAdd('advance',{date:$('a_date').value,branch:emp.data.branch,employeeId:emp.id,employee:emp.data.name,amount:num($('a_amount').value),settled:false});
   render();
 }
-let payrollMonth=today().slice(0,7);
+let payrollMonth=today().slice(0,7), payrollPayDate=today(), payrollChannel='cash';
 function renderSalaries(m){
   const emps=employees().slice().sort((a,b)=>a.data.branch.localeCompare(b.data.branch)||a.data.name.localeCompare(b.data.name));
   const rows=emps.map(emp=>{
-    const base=num(emp.data.baseSalary), advs=monthAdvances(emp,payrollMonth), paid=payrollExpense(emp.id,payrollMonth);
+    const base=num(emp.data.baseSalary), advs=advancesUntil(emp,payrollPayDate), paid=payrollExpense(emp.id,payrollMonth);
     const advTotal=paid?num(paid.data.advancesDeducted):advs.reduce((a,e)=>a+num(e.data.amount),0);
     const ded=payrollDeduction(emp.id,payrollMonth);
     const overtime=paid?num(paid.data.overtime):num(ded&&ded.data.overtime);
@@ -572,11 +581,11 @@ function renderSalaries(m){
     ${emps.map(e=>`<tr><td>${esc(e.data.name)}</td><td>${esc(e.data.branch)}</td><td>${fmt(e.data.baseSalary)}</td>
       <td><button class="btn gray" onclick="editEmployee('${e.id}')">تعديل</button> <button class="btn amber" onclick="deactivateEmployee('${e.id}')">إيقاف</button></td></tr>`).join('')||'<tr><td colspan="4">لسه مفيش موظفين مسجلين</td></tr>'}</table></div>
   <div class="card"><h3>مرتبات شهر</h3>
-    <p class="small">الصافي = المرتب الأساسي + أوفرتايم − خصم إداري − مشتريات − سلف. الأوفرتايم بيتكتب يدويًا لكل موظف كل شهر وبيتزود على المرتب. خانة السلف بتتجمع تلقائيًا من سلف يوميات الفروع ومش بتتكتب هنا. الخصم الإداري والمشتريات بيقللوا صافي القبض بس، مش مصروف زيادة؛ المصروف اللي بيتحمل على الفرع هو الأساسي + الأوفرتايم، والكاش اللي بيطلع يوم القبض هو الصافي بس. لو الخصومات عدت الأساسي + الأوفرتايم، الصافي صفر والباقي بيترحل للشهر اللي بعده.</p>
+    <p class="small">الصافي = المرتب الأساسي + أوفرتايم − خصم إداري − مشتريات − سلف. الأوفرتايم بيتكتب يدويًا لكل موظف كل شهر وبيتزود على المرتب. خانة السلف بتتجمع تلقائيًا من السلف المفتوحة لحد تاريخ الدفع نفسه (حتى لو السلفة في شهر جديد والمرتب عن الشهر اللي قبله) ومش بتتكتب هنا، ومصروف المرتب بيتحمل على شهر المرتب والكاش بيطلع يوم الدفع بالصافي. الخصم الإداري والمشتريات بيقللوا صافي القبض بس، مش مصروف زيادة؛ المصروف اللي بيتحمل على الفرع هو الأساسي + الأوفرتايم، والكاش اللي بيطلع يوم القبض هو الصافي بس. لو الخصومات عدت الأساسي + الأوفرتايم، الصافي صفر والباقي بيترحل للشهر اللي بعده.</p>
     <div class="row"><div><label>الشهر</label><input type="month" id="pay_month" value="${payrollMonth}" onchange="payrollMonth=this.value;render()"></div>
-    <div><label>تاريخ الدفع</label><input type="date" id="pay_date" value="${today()}"></div>
-    <div><label>الدفع من</label><select id="pay_channel">${channelOpts('cash')}</select></div></div>
-    <table><tr><th>اسم الموظف</th><th>المرتب الأساسي</th><th>أوفرتايم (+)</th><th>خصم إداري</th><th>مشتريات</th><th>سلف (تلقائي من اليوميات)</th><th>الصافي للقبض</th><th>الحالة</th><th></th></tr>
+    <div><label>تاريخ الدفع</label><input type="date" id="pay_date" value="${payrollPayDate}" onchange="payrollPayDate=this.value;render()"></div>
+    <div><label>الدفع من</label><select id="pay_channel" onchange="payrollChannel=this.value">${channelOpts(payrollChannel)}</select></div></div>
+    <table><tr><th>اسم الموظف</th><th>المرتب الأساسي</th><th>أوفرتايم (+)</th><th>خصم إداري</th><th>مشتريات</th><th>سلف لحد تاريخ الدفع (تلقائي)</th><th>الصافي للقبض</th><th>الحالة</th><th></th></tr>
     ${rows.map(r=>`<tr><td>${esc(r.emp.data.name)}<br><span class="small">${esc(r.emp.data.branch)}</span></td><td>${fmt(r.base)}</td>
       <td><input type="text" inputmode="decimal" data-money="1" autocomplete="off" id="pd_overtime_${r.emp.id}" value="${r.overtime||''}" placeholder="0" ${r.paid?'disabled':''} onchange="savePayrollDeduction('${r.emp.id}')"></td>
       <td><input type="text" inputmode="decimal" data-money="1" autocomplete="off" id="pd_admin_${r.emp.id}" value="${r.admin||''}" placeholder="0" ${r.paid?'disabled':''} onchange="savePayrollDeduction('${r.emp.id}')"></td>
@@ -610,18 +619,20 @@ async function deactivateEmployee(id){
 async function paySalary(empId){
   const emp=employees().find(e=>e.id===empId); if(!emp)return;
   if(payrollExpense(empId,payrollMonth)){alert('مرتب '+emp.data.name+' عن شهر '+payrollMonth+' اتدفع أصلًا');return;}
-  const base=num(emp.data.baseSalary), advs=monthAdvances(emp,payrollMonth);
+  payrollPayDate=$('pay_date').value||payrollPayDate;
+  if(!payrollPayDate){alert('اختار تاريخ الدفع الأول');return;}
+  const base=num(emp.data.baseSalary), advs=advancesUntil(emp,payrollPayDate);
   const advTotal=advs.reduce((a,e)=>a+num(e.data.amount),0);
   const overtime=num($('pd_overtime_'+empId).value), admin=num($('pd_admin_'+empId).value), purchases=num($('pd_purchases_'+empId).value);
   const dedEx=payrollDeduction(empId,payrollMonth);
   if(dedEx)await dbUpdate(dedEx.id,{...dedEx.data,overtime,admin,purchases});
   else await dbAdd('payroll_deduction',{employeeId:empId,month:payrollMonth,overtime,admin,purchases});
   const gross=base+overtime, totalDed=admin+purchases+advTotal, deducted=Math.min(gross,totalDed), net=gross-deducted, carry=totalDed-deducted;
-  if(!confirm('دفع مرتب '+emp.data.name+' عن '+payrollMonth+'؟\nالأساسي '+fmt(base)+' + أوفرتايم '+fmt(overtime)+' − خصم إداري '+fmt(admin)+' − مشتريات '+fmt(purchases)+' − سلف '+fmt(advTotal)+' = صافي '+fmt(net)+(carry?'\nوهيترحل '+fmt(carry)+' للشهر اللي بعده':'')))return;
-  await dbAdd('expense',{date:$('pay_date').value,type:'fixed',branch:emp.data.branch,
+  if(!confirm('دفع مرتب '+emp.data.name+' عن '+payrollMonth+' يوم '+payrollPayDate+'؟\nالأساسي '+fmt(base)+' + أوفرتايم '+fmt(overtime)+' − خصم إداري '+fmt(admin)+' − مشتريات '+fmt(purchases)+' − سلف '+fmt(advTotal)+' = صافي '+fmt(net)+(carry?'\nوهيترحل '+fmt(carry)+' للشهر اللي بعده':'')))return;
+  await dbAdd('expense',{date:payrollPayDate,type:'fixed',branch:emp.data.branch,
     name:'مرتبات — '+emp.data.name,category:'مرتبات',amount:gross,baseSalary:base,overtime,cashAmount:net,advancesDeducted:advTotal,
     adminDeduction:admin,purchasesDeduction:purchases,carryForward:carry,
-    channel:$('pay_channel').value,employeeId:empId,employee:emp.data.name,payrollMonth});
+    channel:payrollChannel,employeeId:empId,employee:emp.data.name,payrollMonth});
   if(carry>0){const d=new Date(payrollMonth+'-01T00:00:00');d.setMonth(d.getMonth()+1);
     await dbAdd('advance',{date:d.toISOString().slice(0,10),branch:emp.data.branch,employee:emp.data.name,
       amount:carry,settled:false,noCash:true,carryFromMonth:payrollMonth,employeeId:empId});}
@@ -630,12 +641,12 @@ async function paySalary(empId){
     if(remaining<=0)break;
     const amt=num(adv.data.amount);
     if(amt<=remaining){
-      await dbUpdate(adv.id,{...adv.data,settled:true,settledDate:$('pay_date').value,payrollMonth,employeeId:empId});
+      await dbUpdate(adv.id,{...adv.data,settled:true,settledDate:payrollPayDate,payrollMonth,employeeId:empId});
       remaining-=amt;
     }else{
       await dbUpdate(adv.id,{...adv.data,amount:amt-remaining});
       await dbAdd('advance',{date:adv.data.date,branch:adv.data.branch,employee:adv.data.employee,
-        amount:remaining,settled:true,settledDate:$('pay_date').value,payrollMonth,employeeId:empId,noCash:true,splitFrom:adv.id});
+        amount:remaining,settled:true,settledDate:payrollPayDate,payrollMonth,employeeId:empId,noCash:true,splitFrom:adv.id});
       remaining=0;
     }
   }
@@ -814,7 +825,7 @@ function renderReports(m){
     const brSales=stats.find(x=>x.br===br)?.sales||0, agg={};
     byKind('daily').filter(e=>e.data.branch===br&&inRange(e.data.date,from,to))
       .forEach(e=>Object.entries(dailyExpCats(e)).forEach(([k,v])=>agg['تشغيل يومية|'+dailyCatLabel(e,k)]=(agg['تشغيل يومية|'+dailyCatLabel(e,k)]||0)+num(v)));
-    byKind('expense').filter(e=>e.data.type==='fixed'&&e.data.branch===br&&inRange(e.data.date,from,to))
+    byKind('expense').filter(e=>e.data.type==='fixed'&&e.data.branch===br&&expenseInRange(e,from,to))
       .forEach(e=>{const k='ثابتة|'+expenseCategory(e);agg[k]=(agg[k]||0)+num(e.data.amount);});
     Object.entries(agg).sort((a,b)=>b[1]-a[1]).forEach(([k,v])=>{
       const [type,cat]=k.split('|');

@@ -558,7 +558,9 @@ async function saveAdvance(){
   await dbAdd('advance',{date:$('a_date').value,branch:emp.data.branch,employeeId:emp.id,employee:emp.data.name,amount:num($('a_amount').value),settled:false});
   render();
 }
-let payrollMonth=today().slice(0,7), payrollPayDate=today(), payrollChannel='cash';
+let payrollMonth=today().slice(0,7), payrollPayDate=today(), payrollChannel='cash', openAdvanceDetails=null;
+function employeeAdvances(emp){ return byKind('advance').filter(e=>(e.data.employeeId?e.data.employeeId===emp.id:(e.data.employee===emp.data.name&&e.data.branch===emp.data.branch))).sort((a,b)=>String(b.data.date).localeCompare(String(a.data.date))); }
+function toggleAdvanceDetails(id){ openAdvanceDetails=openAdvanceDetails===id?null:id; render(); }
 function renderSalaries(m){
   const emps=employees().slice().sort((a,b)=>a.data.branch.localeCompare(b.data.branch)||a.data.name.localeCompare(b.data.name));
   const rows=emps.map(emp=>{
@@ -590,7 +592,7 @@ function renderSalaries(m){
       <td><input type="text" inputmode="decimal" data-money="1" autocomplete="off" id="pd_overtime_${r.emp.id}" value="${r.overtime||''}" placeholder="0" ${r.paid?'disabled':''} onchange="savePayrollDeduction('${r.emp.id}')"></td>
       <td><input type="text" inputmode="decimal" data-money="1" autocomplete="off" id="pd_admin_${r.emp.id}" value="${r.admin||''}" placeholder="0" ${r.paid?'disabled':''} onchange="savePayrollDeduction('${r.emp.id}')"></td>
       <td><input type="text" inputmode="decimal" data-money="1" autocomplete="off" id="pd_purchases_${r.emp.id}" value="${r.purchases||''}" placeholder="0" ${r.paid?'disabled':''} onchange="savePayrollDeduction('${r.emp.id}')"></td>
-      <td>${fmt(r.advTotal)}<br><span class="small">تلقائي</span></td>
+      <td>${fmt(r.advTotal)}<br><span class="small">تلقائي</span><br><button type="button" class="btn gray" onclick="toggleAdvanceDetails('${r.emp.id}')">${openAdvanceDetails===r.emp.id?'إخفاء':'تفاصيل'}</button>${openAdvanceDetails===r.emp.id?`<div class="small" style="margin-top:6px;text-align:right">${employeeAdvances(r.emp).map(a=>`${a.data.date} — ${fmt(a.data.amount)} جنيه — ${a.data.settled?'اتخصمت '+(a.data.settledDate||''):'لسه ما اتخصمتش'}`).join('<br>')||'مفيش سلف'}</div>`:''}</td>
       <td><b>${fmt(r.paid?r.paid.data.cashAmount:r.net)}</b>${r.carry?`<br><span class="small">هيترحل ${fmt(r.carry)} للشهر اللي بعده</span>`:''}</td>
       <td>${r.paid?`<span class="ok">اتدفع ${r.paid.data.date}</span>`:'لسه ما اتدفعش'}</td>
       <td>${r.paid?`<button class="btn red" onclick="reversePayroll('${r.paid.id}')">إلغاء الدفع</button>`
